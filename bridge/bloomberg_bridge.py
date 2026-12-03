@@ -104,13 +104,15 @@ def read_excel(cfg):
         w = ((cfg.get(key) or {}).get("workbook") or "")
         if w:
             other_bases.add(os.path.basename(w))
+    pm_key = ((cfg.get("pricemon") or {}).get("workbook") or "bloomberg_oil_pricing_history").lower().replace(".xlsx", "").strip()
+    is_other = lambda n: n in other_bases or (pm_key and pm_key in n.lower())
     if wb_name in ("active", "", None):
         wb = xw.books.active
         # If the focused book is one of the non-price books, read prices from a
         # different open book instead (so having them open doesn't clobber prices).
-        if wb is not None and wb.name in other_bases:
+        if wb is not None and is_other(wb.name):
             for b in xw.books:
-                if b.name not in other_bases:
+                if not is_other(b.name):
                     wb = b
                     break
     else:
