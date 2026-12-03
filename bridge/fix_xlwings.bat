@@ -7,34 +7,34 @@ if not %errorlevel%==0 (
   powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
   exit /b
 )
-cd /d "%~dp0"
 
-set "PYEXE="
-if exist "%USERPROFILE%\AppData\Local\anaconda3\python.exe" set "PYEXE=%USERPROFILE%\AppData\Local\anaconda3\python.exe"
-if not defined PYEXE if exist "%USERPROFILE%\anaconda3\python.exe" set "PYEXE=%USERPROFILE%\anaconda3\python.exe"
-if not defined PYEXE (
-  where py >nul 2>nul && (set "PYEXE=py -3") || (set "PYEXE=python")
-)
-echo Using Python: %PYEXE%
+REM Same interpreter choice as run_bridge.bat, so we repair the Python the bridge uses.
+where py >nul 2>nul
+if %errorlevel%==0 (set PY=py -3) else (set PY=python)
+
+REM Run Python from System32, not this (user-writable) folder, so no local module can load as admin.
+cd /d "%SystemRoot%\System32"
+echo Using: %PY%
+%PY% -c "import sys; print(sys.executable)"
 echo.
 echo Close Excel and the bridge window first, then
 pause
 
-for /f "delims=" %%S in ('%PYEXE% -c "import sysconfig;print(sysconfig.get_paths()['purelib'])"') do set "SP=%%S"
-echo site-packages: %SP%
-
-if exist "%SP%\xlwings" (
-  echo Resetting permissions on the old xlwings folder...
-  takeown /f "%SP%\xlwings" /r /d y >nul 2>nul
-  icacls "%SP%\xlwings" /reset /t /c /q >nul 2>nul
-  rmdir /s /q "%SP%\xlwings"
+REM Locate the xlwings package without importing it (works for site and user-site installs).
+set "XLW="
+for /f "delims=" %%S in ('%PY% -c "import importlib.util as u; s=u.find_spec('xlwings'); print(list(s.submodule_search_locations)[0] if s and s.submodule_search_locations else '')"') do set "XLW=%%S"
+if defined XLW (
+  echo Removing broken xlwings at "%XLW%"...
+  takeown /f "%XLW%" /r /d y >nul 2>nul
+  icacls "%XLW%" /reset /t /c /q >nul 2>nul
+  rmdir /s /q "%XLW%"
 )
 
 echo Reinstalling xlwings 0.36.17...
-%PYEXE% -m pip install --force-reinstall --no-deps --ignore-installed xlwings==0.36.17
+%PY% -m pip install --force-reinstall --no-deps --ignore-installed xlwings==0.36.17
 
 echo.
-%PYEXE% -c "import xlwings; print('xlwings OK:', xlwings.__version__)"
+%PY% -c "import xlwings; print('xlwings OK:', xlwings.__version__)"
 echo.
 echo If it says "xlwings OK", open Excel with your workbooks and double-click run_bridge.bat.
 pause
