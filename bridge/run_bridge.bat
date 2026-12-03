@@ -25,6 +25,15 @@ if not exist bridge_config.json (
   exit /b 1
 )
 
+%PY% -c "import xlwings" >nul 2>nul
+if not %errorlevel%==0 (
+  echo.
+  echo  xlwings is installed but broken. Double-click fix_xlwings.bat, then run this again.
+  echo.
+  pause
+  exit /b 1
+)
+
 echo Starting bridge...  (close this window to stop)
 %PY% bloomberg_bridge.py
 pause
