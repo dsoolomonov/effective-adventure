@@ -25,6 +25,8 @@ if not exist bridge_config.json (
   exit /b 1
 )
 
+findstr /r /c:"\"mode\": *\"blpapi\"" bridge_config.json >nul 2>nul
+if %errorlevel%==0 goto start
 %PY% -c "import xlwings" >nul 2>nul
 if not %errorlevel%==0 (
   echo.
@@ -34,6 +36,7 @@ if not %errorlevel%==0 (
   exit /b 1
 )
 
+:start
 echo Starting bridge...  (close this window to stop)
 %PY% bloomberg_bridge.py
 pause
