@@ -6024,7 +6024,9 @@
     const quant = (arr, q) => { const a = arr.filter(isN).sort((p, r) => p - r); if (!a.length) return null; const i = (a.length - 1) * q, lo = Math.floor(i); return a[lo] + (a[Math.min(lo + 1, a.length - 1)] - a[lo]) * (i - lo); };
     const mean = a => { const b = a.filter(isN); return b.length ? b.reduce((p, r) => p + r, 0) / b.length : null; };
     const sd = a => { const b = a.filter(isN), m = mean(b); return b.length > 1 ? Math.sqrt(b.reduce((p, r) => p + (r - m) * (r - m), 0) / (b.length - 1)) : null; };
-    const ago = (k, n) => { const i = lastIdx(k); return i - n >= 0 ? V[k][i - n] : null; };
+    const today = (D.generated || "").slice(0, 10);
+    // Live quote vs n sessions back: if the history has no row for today yet, its last row is already 1 session back.
+    const ago = (k, n) => { const i = lastIdx(k); const j = i - (today && i >= 0 && dates[i] < today ? n - 1 : n); return j >= 0 ? V[k][j] : null; };
     const diff = a => a.map((v, i) => i && isN(v) && isN(a[i - 1]) ? v - a[i - 1] : null);
     function corr(a, b) {
       const p = []; a.forEach((v, i) => { if (isN(v) && isN(b[i])) p.push([v, b[i]]); });
