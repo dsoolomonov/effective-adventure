@@ -9,11 +9,11 @@ cd /d "%~dp0"
 where py >nul 2>nul
 if %errorlevel%==0 (set PY=py -3) else (set PY=python)
 
-echo Installing/updating dependencies...
-if exist requirements.txt (
-  %PY% -m pip install --quiet --upgrade -r requirements.txt
-) else (
-  %PY% -m pip install --quiet --upgrade xlwings
+REM Install xlwings only if it is missing: upgrading a conda (Anaconda) copy with pip breaks it.
+%PY% -c "import xlwings" >nul 2>nul
+if not %errorlevel%==0 (
+  echo Installing xlwings...
+  %PY% -m pip install --quiet xlwings
 )
 
 if not exist bridge_config.json (
