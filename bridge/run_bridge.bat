@@ -25,7 +25,7 @@ if not exist bridge_config.json (
   exit /b 1
 )
 
-findstr /r /c:"\"mode\": *\"blpapi\"" bridge_config.json >nul 2>nul
+%PY% -c "import json,sys; sys.exit(0 if json.load(open('bridge_config.json')).get('mode')=='blpapi' else 1)" >nul 2>nul
 if %errorlevel%==0 goto start
 %PY% -c "import xlwings" >nul 2>nul
 if not %errorlevel%==0 (
