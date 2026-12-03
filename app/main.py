@@ -14721,8 +14721,8 @@ async def pricemon_live_ingest(request: Request):
             pass
         return {"ok": True, "cleared": True}
     data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, dict) or not isinstance(data.get("series"), list):
-        return {"ok": False, "error": "expected {data: {series, dates, values}}"}
+    if not isinstance(data, dict) or not isinstance(data.get("series"), list) or not data["series"]:
+        return {"ok": False, "error": "expected {data: {series, dates, values}} with at least one series"}
     dates = data.get("dates") or []
     vals = data.get("values") or {}
     now = datetime.utcnow().isoformat() + "Z"
