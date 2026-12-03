@@ -6002,6 +6002,7 @@
     box.innerHTML = "";
     if (!D.series || !D.series.length) {
       box.appendChild(card("Price Monitor", "No prices yet. Open bloomberg_oil_pricing_history.xlsx on the Bloomberg PC and start the bridge (run_bridge.bat) with the \"pricemon\" block in bridge_config.json. Every dated row in the PULL sheet is pushed."));
+      if (!box._pmTimer) box._pmTimer = setInterval(() => { if (box.offsetParent !== null) renderPriceMon(box); }, 120000);
       return;
     }
     const S = D.series, dates = D.dates, V = D.values, N = dates.length;
