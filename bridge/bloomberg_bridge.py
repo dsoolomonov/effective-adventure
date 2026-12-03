@@ -608,7 +608,7 @@ def _pm_parse(block, ncols=702):
     row = {r: (hdr[r - _PM_HDR_TOP] if r - _PM_HDR_TOP < len(hdr) else []) for r in range(_PM_HDR_TOP, 18)}
     at = lambda r, c: (row[r][c] if c < len(row[r]) else None)
     width = max(len(x) for x in hdr)
-    cols, date_alt = [], None
+    cols, date_alt, seen = [], None, {}
     for c in range(1, width):
         g, tk = at(10, c), at(12, c)
         if isinstance(g, str) and g.strip().lower().startswith("date check"):
@@ -617,7 +617,11 @@ def _pm_parse(block, ncols=702):
         if not isinstance(tk, str) or not tk.strip():
             continue
         live = at(16, c)
-        cols.append({"c": c, "key": tk.strip(), "group": (g or "").strip() if isinstance(g, str) else "",
+        key = tk.strip()
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:
+            key = f"{key}#{seen[key]}"
+        cols.append({"c": c, "key": key, "group": (g or "").strip() if isinstance(g, str) else "",
                      "label": str(at(11, c) or at(17, c) or tk).strip(),
                      "short": str(at(17, c) or tk).strip(),
                      "month": at(9, c) if isinstance(at(9, c), str) else None,
