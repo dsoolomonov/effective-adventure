@@ -29,6 +29,14 @@
     "tail_bars": 800
   },
 
+  "_comment_pricemon": "PRICE MONITOR — also stream bloomberg_oil_pricing_history.xlsx (sheet PULL, kept open). Reads every dated row (no row limit). every_n_cycles: push once every N poll cycles.",
+  "pricemon": {
+    "enabled": true,
+    "workbook": "bloomberg_oil_pricing_history",
+    "sheet": "PULL",
+    "every_n_cycles": 6
+  },
+
   "_comment_blpapi": "BLPAPI MODE — set mode=blpapi and map labels to securities.",
   "blp_host": "localhost",
   "blp_port": 8194,

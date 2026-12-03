@@ -146,7 +146,7 @@ class PasswordGateMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # Live price / positioning ingest from the local Bloomberg bridge
         # authenticates with a shared token header instead of a session cookie.
-        if path in ("/api/pricing/live", "/api/positioning/live", "/api/voloi/live") and request.method == "POST":
+        if path in ("/api/pricing/live", "/api/positioning/live", "/api/voloi/live", "/api/pricemon/live") and request.method == "POST":
             ingest = request.headers.get("x-ingest-token", "")
             if ingest and _LIVE_INGEST_TOKEN and hmac_compare(ingest, _LIVE_INGEST_TOKEN):
                 return await call_next(request)
@@ -14683,6 +14683,91 @@ async def voloi_live_ingest(request: Request):
         pass
     n = len(data.get("intraday", {})) if isinstance(data, dict) else 0
     return {"ok": True, "contracts": n, "generated": now}
+
+
+_PRICEMON = None
+_PRICEMON_LOCK = _threading.Lock()
+
+
+def _pricemon_path():
+    d = "/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else os.path.dirname(__file__)
+    return os.path.join(d, "pricemon_live.json")
+
+
+def _get_pricemon():
+    """Price Monitor store: {series:{key:meta}, values:{key:{date:value}}, generated, source}.
+    History is merged across pushes, so it keeps every row the workbook ever sent."""
+    global _PRICEMON
+    if _PRICEMON is None:
+        try:
+            with open(_pricemon_path()) as f:
+                _PRICEMON = _json.load(f)
+        except Exception:
+            _PRICEMON = {"series": {}, "order": [], "values": {}, "generated": None, "source": None}
+    return _PRICEMON
+
+
+@app.post("/api/pricemon/live")
+async def pricemon_live_ingest(request: Request):
+    """Ingest the Price Monitor workbook pushed by the bridge:
+    {data: {series:[{key,group,label,...,live}], dates:[...], values:{key:[...]}}}."""
+    global _PRICEMON
+    body = await request.json()
+    if body.get("clear"):
+        _PRICEMON = None
+        try:
+            os.remove(_pricemon_path())
+        except FileNotFoundError:
+            pass
+        return {"ok": True, "cleared": True}
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("series"), list):
+        return {"ok": False, "error": "expected {data: {series, dates, values}}"}
+    dates = data.get("dates") or []
+    vals = data.get("values") or {}
+    now = datetime.utcnow().isoformat() + "Z"
+    with _PRICEMON_LOCK:
+        st = _get_pricemon()
+        order = []
+        for m in data["series"]:
+            k = m.get("key")
+            if not isinstance(k, str):
+                continue
+            order.append(k)
+            st["series"][k] = m
+            col = st["values"].setdefault(k, {})
+            for d, v in zip(dates, vals.get(k) or []):
+                if isinstance(d, str) and isinstance(v, (int, float)):
+                    col[d] = v
+        st["order"] = order
+        st["generated"] = now
+        st["source"] = body.get("source", "bloomberg-bridge")
+        try:
+            tmp = _pricemon_path() + ".tmp"
+            with open(tmp, "w") as f:
+                _json.dump(st, f)
+            os.replace(tmp, _pricemon_path())
+        except Exception:
+            pass
+    return {"ok": True, "quotes": len(order), "rows": len(dates), "generated": now}
+
+
+@app.get("/api/pricemon")
+async def pricemon_read():
+    """Price Monitor: aligned daily history (oldest first) + live price per quote."""
+    st = _get_pricemon()
+    order = [k for k in st.get("order", []) if k in st["series"]]
+    dates = sorted({d for k in order for d in st["values"].get(k, {})})
+    gen = st.get("generated")
+    age = None
+    if gen:
+        try:
+            age = round((datetime.utcnow() - datetime.fromisoformat(gen.replace("Z", ""))).total_seconds(), 1)
+        except ValueError:
+            age = None
+    return {"series": [st["series"][k] for k in order], "dates": dates,
+            "values": {k: [st["values"][k].get(d) for d in dates] for k in order},
+            "generated": gen, "age_seconds": age, "source": st.get("source")}
 
 
 @app.get("/api/voloi/live")

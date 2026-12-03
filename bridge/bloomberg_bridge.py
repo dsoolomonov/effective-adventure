@@ -592,13 +592,136 @@ def read_blpapi(cfg, state):
     return dict(last)
 
 
+# ─── Price Monitor workbook (bloomberg_oil_pricing_history.xlsx, sheet PULL) ──
+# Rows 10-17 are headers (group, description, ticker, yellow key, security,
+# Bloomberg name, live price, column label); daily history starts at row 18,
+# one column per quote. Every row that carries a date is read: no row limit.
+_PM_HDR_TOP, _PM_DATA_TOP, _PM_CHUNK = 9, 18, 1000
+
+
+def _pm_parse(block, ncols=702):
+    """block(r1, r2, c1, c2) -> list of rows (1-based, inclusive)."""
+    import datetime as _dt
+    hdr = block(_PM_HDR_TOP, 17, 1, ncols)
+    row = {r: (hdr[r - _PM_HDR_TOP] if r - _PM_HDR_TOP < len(hdr) else []) for r in range(_PM_HDR_TOP, 18)}
+    at = lambda r, c: (row[r][c] if c < len(row[r]) else None)
+    width = max(len(x) for x in hdr)
+    cols, date_alt = [], None
+    for c in range(1, width):
+        g, tk = at(10, c), at(12, c)
+        if isinstance(g, str) and g.strip().lower().startswith("date check"):
+            date_alt = c
+            continue
+        if not isinstance(tk, str) or not tk.strip():
+            continue
+        live = at(16, c)
+        cols.append({"c": c, "key": tk.strip(), "group": (g or "").strip() if isinstance(g, str) else "",
+                     "label": str(at(11, c) or at(17, c) or tk).strip(),
+                     "short": str(at(17, c) or tk).strip(),
+                     "month": at(9, c) if isinstance(at(9, c), str) else None,
+                     "name": at(15, c) if isinstance(at(15, c), str) else None,
+                     "live": float(live) if isinstance(live, (int, float)) and not isinstance(live, bool) else None,
+                     "calc": "calculated" in str(g or "").lower()})
+    last_c = max([x["c"] for x in cols] + [date_alt or 0]) + 1
+    dates, values = [], {x["key"]: [] for x in cols}
+    r0 = _PM_DATA_TOP
+    while True:
+        rows = block(r0, r0 + _PM_CHUNK - 1, 1, last_c)
+        got = 0
+        for r in rows:
+            r = list(r) + [None] * (last_c - len(r))
+            d = _coerce_dt(r[0]) or (_coerce_dt(r[date_alt]) if date_alt is not None else None)
+            if d is None:
+                continue
+            got += 1
+            dates.append(d.strftime("%Y-%m-%d"))
+            for x in cols:
+                v = r[x["c"]]
+                values[x["key"]].append(round(float(v), 5) if isinstance(v, (int, float)) and not isinstance(v, bool) else None)
+        if got == 0:
+            break
+        r0 += _PM_CHUNK
+    for x in cols:
+        x.pop("c")
+    return {"series": cols, "dates": dates, "values": values,
+            "asof": _dt.datetime.utcnow().isoformat() + "Z"}
+
+
+def _pm_find_book(name):
+    import xlwings as xw
+    key = (name or "bloomberg_oil_pricing_history").lower().replace(".xlsx", "").strip()
+    for app_ in xw.apps:
+        for b in app_.books:
+            if key in b.name.lower().replace(".xlsx", "").strip():
+                return b
+    raise RuntimeError(f"price monitor workbook not open: {name}")
+
+
+def read_pricemon_excel(cfg):
+    pcfg = cfg.get("pricemon") or {}
+    sh = _pm_find_book(pcfg.get("workbook")).sheets[pcfg.get("sheet", "PULL")]
+    from xlwings.utils import col_name
+
+    def block(r1, r2, c1, c2):
+        v = _read_range_retry(sh, f"{col_name(c1)}{r1}:{col_name(c2)}{r2}")
+        return v if isinstance(v, list) and v and isinstance(v[0], list) else [v]
+    return _pm_parse(block)
+
+
+def read_pricemon_file(path, sheet="PULL"):
+    """Offline test: parse a saved copy of the workbook (cached values)."""
+    import openpyxl
+    ws = openpyxl.load_workbook(path, data_only=True, read_only=True)[sheet]
+
+    def block(r1, r2, c1, c2):
+        return [list(r) for r in ws.iter_rows(min_row=r1, max_row=r2, min_col=c1,
+                                                max_col=min(c2, ws.max_column), values_only=True)]
+    return _pm_parse(block)
+
+
+def push_pricemon(platform_url, token, data, source="bloomberg-bridge"):
+    url = platform_url.rstrip("/") + "/api/pricemon/live"
+    body = json.dumps({"data": data, "source": source}).encode()
+    req = urllib.request.Request(url, data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "X-Ingest-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"error": f"HTTP {e.code}: {e.read().decode()[:200]}"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
+def _pricemon_cycle(cfg, platform_url, token):
+    try:
+        d = read_pricemon_excel(cfg)
+        if not d["dates"]:
+            print("[bridge] price monitor: no dated rows — is the add-in logged in?")
+            return
+        res = push_pricemon(platform_url, token, d, cfg.get("source", "bloomberg-bridge"))
+        if res.get("error"):
+            print(f"[bridge] price monitor push error: {res['error']}")
+        else:
+            print(f"[bridge] price monitor pushed {len(d['series'])} quotes x {len(d['dates'])} rows "
+                  f"({d['dates'][-1] if d['dates'][-1] > d['dates'][0] else d['dates'][0]}) @ {time.strftime('%H:%M:%S')}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[bridge] price monitor read error: {e}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="Barrel Terminal Bloomberg bridge")
     ap.add_argument("--config", default=DEFAULT_CONFIG)
     ap.add_argument("--once", action="store_true", help="push once and exit (test)")
+    ap.add_argument("--pricemon-file", help="push a saved copy of the price monitor workbook and exit")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
+    if args.pricemon_file:
+        d = read_pricemon_file(args.pricemon_file)
+        print(f"[bridge] {len(d['series'])} quotes x {len(d['dates'])} rows")
+        print(push_pricemon(cfg["platform_url"], cfg["ingest_token"], d))
+        return
     platform_url = cfg["platform_url"]
     token = cfg["ingest_token"]
     mode = cfg.get("mode", "excel")
@@ -608,6 +731,9 @@ def main():
     voloi_cfg = cfg.get("voloi") or {}
     voloi_on = mode == "excel" and voloi_cfg.get("enabled", bool(voloi_cfg.get("workbook")))
     voloi_every = int(voloi_cfg.get("every_n_cycles", 10))  # OI/vol change slowly
+    pm_cfg = cfg.get("pricemon") or {}
+    pm_on = mode == "excel" and pm_cfg.get("enabled", bool(pm_cfg.get("workbook")))
+    pm_every = int(pm_cfg.get("every_n_cycles", 6))
     state = {}
 
     print(f"[bridge] mode={mode}  platform={platform_url}  every {interval}s")
@@ -695,6 +821,8 @@ def main():
                     print("[bridge] volume/OI: no contracts parsed — check workbook")
             except Exception as e:  # noqa: BLE001
                 print(f"[bridge] volume/OI read error: {e}")
+        if pm_on and (state.get("cycle", 0) % pm_every == 0):
+            _pricemon_cycle(cfg, platform_url, token)
         state["cycle"] = state.get("cycle", 0) + 1
 
         if args.once:

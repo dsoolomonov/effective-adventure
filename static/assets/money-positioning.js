@@ -5987,6 +5987,186 @@
   }
 
 
+  // ─── PRICE MONITOR TAB (/api/pricemon, pushed by the Bloomberg bridge) ───
+  // Every quote in bloomberg_oil_pricing_history.xlsx: live price, changes,
+  // range and percentile vs history, plus cross-relationship charts.
+  async function renderPriceMon(box) {
+    if (!box._pmState) box.innerHTML = '<div style="color:#94a3b8;padding:40px;text-align:center;">Loading Price Monitor…</div>';
+    await new Promise(res => loadPlotly(res));
+    let D;
+    try {
+      const r = await fetch("/api/pricemon");
+      if (!r.ok) throw new Error(await r.text());
+      D = await r.json();
+    } catch (e) { box.innerHTML = `<div style="color:#ef4444;padding:40px;">Failed to load Price Monitor: ${e.message}</div>`; return; }
+    box.innerHTML = "";
+    if (!D.series || !D.series.length) {
+      box.appendChild(card("Price Monitor", "No prices yet. Open bloomberg_oil_pricing_history.xlsx on the Bloomberg PC and start the bridge (run_bridge.bat) with the \"pricemon\" block in bridge_config.json. Every dated row in the PULL sheet is pushed."));
+      return;
+    }
+    const S = D.series, dates = D.dates, V = D.values, N = dates.length;
+    const byKey = {}; S.forEach(s => byKey[s.key] = s);
+    const isN = v => typeof v === "number" && isFinite(v);
+    const f2 = (v, d = 2) => isN(v) ? v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
+    const sg = (v, d = 2) => isN(v) ? (v >= 0 ? "+" : "") + f2(v, d) : "—";
+    const sc = v => !isN(v) ? C.muted : v > 0 ? C.green : v < 0 ? C.red : C.muted;
+    const WINS = { "3M": 63, "6M": 126, "1Y": 252, "All": 1e9 };
+    const st = box._pmState || { win: "1Y", group: "All", q: "", sel: S[0].key, x: "CO1", y: "CL1", mode: "spread", sort: "" };
+    box._pmState = st;
+    if (!byKey[st.sel]) st.sel = S[0].key;
+    if (!byKey[st.x]) st.x = S[0].key; if (!byKey[st.y]) st.y = (S[1] || S[0]).key;
+
+    const lastIdx = k => { const a = V[k]; for (let i = N - 1; i >= 0; i--) if (isN(a[i])) return i; return -1; };
+    const liveOf = k => { const s = byKey[k]; if (isN(s.live)) return s.live; const i = lastIdx(k); return i >= 0 ? V[k][i] : null; };
+    const winArr = a => a.slice(Math.max(0, N - WINS[st.win]));
+    const pctl = (arr, v) => { const a = arr.filter(isN); if (!a.length || !isN(v)) return null; return 100 * a.filter(x => x <= v).length / a.length; };
+    const quant = (arr, q) => { const a = arr.filter(isN).sort((p, r) => p - r); if (!a.length) return null; const i = (a.length - 1) * q, lo = Math.floor(i); return a[lo] + (a[Math.min(lo + 1, a.length - 1)] - a[lo]) * (i - lo); };
+    const mean = a => { const b = a.filter(isN); return b.length ? b.reduce((p, r) => p + r, 0) / b.length : null; };
+    const sd = a => { const b = a.filter(isN), m = mean(b); return b.length > 1 ? Math.sqrt(b.reduce((p, r) => p + (r - m) * (r - m), 0) / (b.length - 1)) : null; };
+    const ago = (k, n) => { const i = lastIdx(k); return i - n >= 0 ? V[k][i - n] : null; };
+    const diff = a => a.map((v, i) => i && isN(v) && isN(a[i - 1]) ? v - a[i - 1] : null);
+    function corr(a, b) {
+      const p = []; a.forEach((v, i) => { if (isN(v) && isN(b[i])) p.push([v, b[i]]); });
+      if (p.length < 5) return { r: null, beta: null, n: p.length };
+      const mx = mean(p.map(z => z[0])), my = mean(p.map(z => z[1]));
+      let sxy = 0, sxx = 0, syy = 0; p.forEach(([x, y]) => { sxy += (x - mx) * (y - my); sxx += (x - mx) ** 2; syy += (y - my) ** 2; });
+      return { r: sxx && syy ? sxy / Math.sqrt(sxx * syy) : null, beta: sxx ? sxy / sxx : null, alpha: sxx ? my - mx * sxy / sxx : null, n: p.length };
+    }
+    function stats(k) {
+      const live = liveOf(k), w = winArr(V[k]), s = sd(w), m = mean(w);
+      return { live, d1: isN(live) && isN(ago(k, 1)) ? live - ago(k, 1) : null, d5: isN(live) && isN(ago(k, 5)) ? live - ago(k, 5) : null,
+        d21: isN(live) && isN(ago(k, 21)) ? live - ago(k, 21) : null, min: quant(w, 0), max: quant(w, 1), avg: m,
+        p: pctl(w, live), z: isN(live) && s ? (live - m) / s : null };
+    }
+    const plot = (div, tr, lay) => { try { Plotly.newPlot(div, tr, lay, { responsive: true, displayModeBar: false }); } catch (e) { div.textContent = e.message; } };
+    const lay = (title, extra) => Object.assign({ title: { text: title, font: { color: C.text, size: 13 } }, paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+      font: { color: C.muted, size: 11 }, legend: { orientation: "h", y: -0.18, font: { size: 10 } }, margin: { l: 55, r: 25, t: 40, b: 45 },
+      xaxis: { gridcolor: "#1e293b" }, yaxis: { gridcolor: "#1e293b" } }, extra || {});
+    const chart = h => el("div", { style: { width: "100%", height: (h || 360) + "px" } });
+    const pBar = p => { const w = el("div", { style: { position: "relative", width: "90px", height: "14px", background: "#111a2e", borderRadius: "3px" } });
+      if (isN(p)) { const col = p >= 90 ? C.red : p >= 75 ? "#f59e0b" : p <= 10 ? C.cyan : p <= 25 ? C.blue : "#64748b";
+        w.appendChild(el("div", { style: { position: "absolute", left: 0, top: 0, bottom: 0, width: p + "%", background: col, borderRadius: "3px", opacity: "0.85" } }));
+        w.appendChild(el("span", { style: { position: "absolute", right: "4px", top: "0", fontSize: "10px", color: C.text } }, Math.round(p) + "")); }
+      return w; };
+    const selStyle = { background: "#0f172a", color: C.text, border: `1px solid ${C.border}`, borderRadius: "6px", padding: "4px 6px", fontSize: "12px" };
+    const keySelect = (val, on) => { const s = el("select", { style: selStyle, onchange: e => on(e.target.value) });
+      S.forEach(x => { const o = el("option", { value: x.key }, `${x.key} · ${x.label}`); if (x.key === val) o.selected = true; s.appendChild(o); }); return s; };
+    const pill = (txt, on, act) => el("button", { onclick: on, style: { background: act ? C.accent : "#0f172a", color: act ? "#04111f" : C.text, border: `1px solid ${act ? C.accent : C.border}`,
+      borderRadius: "14px", padding: "3px 10px", fontSize: "11.5px", cursor: "pointer", margin: "0 6px 6px 0", fontWeight: act ? "700" : "500" } }, txt);
+
+    // header
+    const age = D.age_seconds, fresh = isN(age) && age < 180;
+    const hdr = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "12px" } }, [
+      el("div", {}, [el("div", { style: { fontSize: "20px", fontWeight: "800", color: C.text } }, "Price Monitor"),
+        el("div", { style: { fontSize: "12px", color: C.muted } }, `${S.length} quotes · ${N} daily rows ${dates[0]} → ${dates[N - 1]} · Bloomberg PX_LAST via bridge · percentiles use the selected window`)]),
+      el("span", { style: { fontSize: "11.5px", padding: "4px 10px", borderRadius: "12px", background: fresh ? "rgba(16,185,129,.15)" : "rgba(245,158,11,.15)", color: fresh ? C.green : "#f59e0b", border: `1px solid ${fresh ? C.green : "#f59e0b"}` } },
+        fresh ? `Bloomberg live · ${Math.round(age)}s ago` : `Cached · last push ${D.generated ? D.generated.slice(0, 16).replace("T", " ") + " UTC" : "—"} (bridge not running?)`)]);
+    box.appendChild(hdr);
+    const ctl = el("div", { style: { marginBottom: "8px" } }); box.appendChild(ctl);
+    const tblCard = card("All quotes — live, changes, range and percentile"); box.appendChild(tblCard);
+    const selCard = card("Selected quote"); box.appendChild(selCard);
+    const xCard = card("Cross-relationship"); box.appendChild(xCard);
+    const hmCard = card("Correlation of daily changes"); box.appendChild(hmCard);
+    box.appendChild(el("div", { style: { fontSize: "11px", color: C.muted, margin: "4px 0 20px" } }, "Rolling generic tickers (CL1, CO1, M0/M1…) jump on roll days: outright changes and correlations across a roll are distorted; spreads between them are fine. Fill=P carries the previous price over holidays. Percentile = share of days in the window at or below the live price."));
+
+    const groups = ["All", "Outrights", "Cracks & spreads"].concat([...new Set(S.map(s => s.group))]);
+    const inGroup = s => st.group === "All" || s.group === st.group || (st.group === "Outrights" && !s.calc && !/crack|-|\//i.test(s.group)) || (st.group === "Cracks & spreads" && (s.calc || /crack|-|\//i.test(s.group)));
+    function drawCtl() {
+      ctl.innerHTML = "";
+      const r1 = el("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px", marginBottom: "4px" } });
+      r1.appendChild(el("span", { style: { fontSize: "11px", color: C.muted, marginRight: "6px" } }, "Window"));
+      Object.keys(WINS).forEach(w => r1.appendChild(pill(w, () => { st.win = w; drawAll(); }, st.win === w)));
+      const q = el("input", { placeholder: "search ticker / name", value: st.q, style: Object.assign({ marginLeft: "12px", width: "180px" }, selStyle) });
+      q.addEventListener("input", e => { st.q = e.target.value; drawTable(); });
+      r1.appendChild(q); ctl.appendChild(r1);
+      const r2 = el("div", { style: { display: "flex", flexWrap: "wrap" } });
+      groups.forEach(g => r2.appendChild(pill(g.replace(" (calculated)", " ⚙"), () => { st.group = g; drawCtl(); drawTable(); drawHeat(); }, st.group === g)));
+      ctl.appendChild(r2);
+    }
+    function drawTable() {
+      [...tblCard.children].slice(1).forEach(c => c.remove());
+      const qq = st.q.trim().toLowerCase();
+      let rows = S.filter(inGroup).filter(s => !qq || (s.key + " " + s.label + " " + s.group).toLowerCase().includes(qq)).map(s => ({ s, t: stats(s.key) }));
+      if (st.sort === "p") rows.sort((a, b) => (b.t.p ?? -1) - (a.t.p ?? -1)); if (st.sort === "-p") rows.sort((a, b) => (a.t.p ?? 999) - (b.t.p ?? 999));
+      if (st.sort === "z") rows.sort((a, b) => Math.abs(b.t.z ?? 0) - Math.abs(a.t.z ?? 0));
+      const wrap = el("div", { style: { maxHeight: "520px", overflow: "auto" } });
+      const T = el("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px", color: C.text } });
+      const th = (t, k) => el("th", { style: { position: "sticky", top: "0", background: "#0b101c", textAlign: t === "Group" || t === "Quote" || t === "Ticker" ? "left" : "right", padding: "6px", borderBottom: `1px solid ${C.border}`, color: k ? C.accent : C.muted, cursor: k ? "pointer" : "default", whiteSpace: "nowrap" },
+        onclick: k ? () => { st.sort = st.sort === k ? (k === "p" ? "-p" : "") : k; drawTable(); } : null }, t);
+      T.appendChild(el("tr", {}, [th("Group"), th("Quote"), th("Ticker"), th("Live"), th("Δ1d"), th("Δ1w"), th("Δ1m"), th(`${st.win} min`), th(`${st.win} max`), th(`${st.win} avg`), th("Percentile ↕", "p"), th("z ↕", "z")]));
+      rows.forEach(({ s, t }) => {
+        const td = (v, al, col) => el("td", { style: { padding: "4px 6px", textAlign: al || "right", color: col || C.text, borderBottom: "1px solid #111a2e", whiteSpace: "nowrap" } }, v);
+        const pc = el("td", { style: { padding: "4px 6px", borderBottom: "1px solid #111a2e" } }, pBar(t.p)); pc.firstChild.style.marginLeft = "auto";
+        const tr = el("tr", { style: { cursor: "pointer", background: s.key === st.sel ? "rgba(56,189,248,.10)" : "" }, onclick: () => { st.sel = s.key; drawTable(); drawSel(); } }, [
+          td(s.group.replace(" (calculated)", " ⚙"), "left", C.muted), td(s.label, "left"), td(s.key, "left", C.muted), td(f2(t.live)), td(sg(t.d1), null, sc(t.d1)), td(sg(t.d5), null, sc(t.d5)), td(sg(t.d21), null, sc(t.d21)),
+          td(f2(t.min)), td(f2(t.max)), td(f2(t.avg)), pc, td(isN(t.z) ? sg(t.z, 1) : "—", null, isN(t.z) && Math.abs(t.z) >= 2 ? "#f59e0b" : C.text)]);
+        T.appendChild(tr);
+      });
+      wrap.appendChild(T); tblCard.appendChild(wrap);
+      tblCard.appendChild(el("div", { style: { fontSize: "11px", color: C.muted, marginTop: "6px" } }, `${rows.length} quotes · click a row to chart it · ⚙ = calculated in the workbook`));
+    }
+    function bands(a) { const w = winArr(a); return [quant(w, 0.1), quant(w, 0.5), quant(w, 0.9)]; }
+    function bandTraces(x, b) { const nm = ["p10", "median", "p90"], cl = [C.cyan, "#94a3b8", C.red];
+      return b.map((v, i) => ({ x: [x[0], x[x.length - 1]], y: [v, v], mode: "lines", name: `${st.win} ${nm[i]} ${f2(v)}`, line: { color: cl[i], dash: "dot", width: 1 } })); }
+    function drawSel() {
+      [...selCard.children].slice(1).forEach(c => c.remove());
+      const s = byKey[st.sel], t = stats(st.sel), a = V[st.sel];
+      selCard.appendChild(el("div", { style: { fontSize: "13px", color: C.text, marginBottom: "6px" } },
+        `${s.label} (${s.key}${s.name ? " · " + s.name : ""}) — live ${f2(t.live)}, ${isN(t.p) ? Math.round(t.p) + "th percentile" : "no percentile"} of ${st.win}, z ${isN(t.z) ? sg(t.z, 1) : "—"}, range ${f2(t.min)} to ${f2(t.max)}`));
+      const g = el("div", { style: { display: "grid", gridTemplateColumns: "2fr 1fr", gap: "12px" } }), c1 = chart(340), c2 = chart(340);
+      g.appendChild(c1); g.appendChild(c2); selCard.appendChild(g);
+      const W = Math.max(0, N - WINS[st.win]), x = dates.slice(W), y = a.slice(W);
+      plot(c1, [{ x, y, mode: "lines", name: s.key, line: { color: C.accent, width: 1.8 } }, ...bandTraces(x, bands(a)),
+        { x: [x[x.length - 1]], y: [t.live], mode: "markers", name: "live", marker: { color: C.gold, size: 9 } }], lay(`${s.label} — ${st.win} history with percentile bands`));
+      plot(c2, [{ x: y.filter(isN), type: "histogram", marker: { color: "#334155" }, name: "days" }], lay(`Distribution (${st.win})`, { showlegend: false,
+        shapes: isN(t.live) ? [{ type: "line", x0: t.live, x1: t.live, yref: "paper", y0: 0, y1: 1, line: { color: C.gold, width: 2 } }] : [] }));
+    }
+    function drawX() {
+      [...xCard.children].slice(1).forEach(c => c.remove());
+      const bar = el("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px", fontSize: "12px", color: C.muted } });
+      bar.appendChild(el("span", {}, "Y")); bar.appendChild(keySelect(st.y, v => { st.y = v; drawX(); }));
+      bar.appendChild(el("span", {}, "X")); bar.appendChild(keySelect(st.x, v => { st.x = v; drawX(); }));
+      ["spread", "ratio"].forEach(m => bar.appendChild(pill(m === "spread" ? "Y − X" : "Y ÷ X", () => { st.mode = m; drawX(); }, st.mode === m)));
+      bar.appendChild(pill("⇄ swap", () => { [st.x, st.y] = [st.y, st.x]; drawX(); }, false));
+      xCard.appendChild(bar);
+      const ya = V[st.y], xa = V[st.x];
+      const rel = ya.map((v, i) => isN(v) && isN(xa[i]) ? (st.mode === "spread" ? v - xa[i] : (xa[i] ? v / xa[i] : null)) : null);
+      const ly = liveOf(st.y), lx = liveOf(st.x), lrel = isN(ly) && isN(lx) ? (st.mode === "spread" ? ly - lx : (lx ? ly / lx : null)) : null;
+      const W = Math.max(0, N - WINS[st.win]), d = dates.slice(W), rw = rel.slice(W), m = mean(rw), s_ = sd(rw);
+      const cl = corr(xa.slice(W), ya.slice(W)), cc = corr(diff(xa).slice(W), diff(ya).slice(W)), pr = pctl(rw, lrel), dp = st.mode === "ratio" ? 3 : 2;
+      xCard.appendChild(el("div", { style: { fontSize: "13px", color: C.text, marginBottom: "6px" } },
+        `${st.y} ${st.mode === "spread" ? "−" : "÷"} ${st.x}: live ${f2(lrel, dp)} · ${isN(pr) ? Math.round(pr) + "th pctl" : "—"} of ${st.win} · z ${isN(lrel) && s_ ? sg((lrel - m) / s_, 1) : "—"} · corr levels ${f2(cl.r)} · corr daily Δ ${f2(cc.r)} · beta of Δ ${f2(cc.beta)} (${cc.n} days)`));
+      const g = el("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" } }), c1 = chart(330), c2 = chart(330), c3 = chart(260);
+      g.appendChild(c1); g.appendChild(c2); xCard.appendChild(g); xCard.appendChild(c3);
+      plot(c1, [{ x: d, y: rw, mode: "lines", name: st.mode === "spread" ? `${st.y} − ${st.x}` : `${st.y} ÷ ${st.x}`, line: { color: C.accent, width: 1.8 } }, ...bandTraces(d, [quant(rw, .1), quant(rw, .5), quant(rw, .9)]),
+        { x: [d[d.length - 1]], y: [lrel], mode: "markers", name: "live", marker: { color: C.gold, size: 9 } }], lay(`Relationship (${st.win}) with percentile bands`));
+      const px = [], py = [], pc = [], pt = []; for (let i = W; i < N; i++) if (isN(xa[i]) && isN(ya[i])) { px.push(xa[i]); py.push(ya[i]); pc.push(i - W); pt.push(dates[i]); }
+      const lo = Math.min(...px), hi = Math.max(...px);
+      plot(c2, [{ x: px, y: py, text: pt, mode: "markers", name: "daily", marker: { size: 6, color: pc, colorscale: "Viridis", showscale: false, opacity: .8 }, hovertemplate: "%{text}<br>X %{x:.2f}<br>Y %{y:.2f}<extra></extra>" },
+        ...(isN(cl.beta) ? [{ x: [lo, hi], y: [cl.alpha + cl.beta * lo, cl.alpha + cl.beta * hi], mode: "lines", name: `fit Y = ${f2(cl.alpha)} + ${f2(cl.beta, 3)}·X, R² ${f2(cl.r * cl.r)}`, line: { color: C.gold, dash: "dash" } }] : []),
+        { x: [lx], y: [ly], mode: "markers", name: "live", marker: { color: C.red, size: 11, symbol: "star" } }],
+        lay(`${st.y} vs ${st.x} levels (dark = older)`, { xaxis: { title: st.x, gridcolor: "#1e293b" }, yaxis: { title: st.y, gridcolor: "#1e293b" } }));
+      const dx = diff(xa), dy = diff(ya), rc = dates.map((_, i) => i < 20 ? null : corr(dx.slice(i - 19, i + 1), dy.slice(i - 19, i + 1)).r);
+      plot(c3, [{ x: d, y: rc.slice(W), mode: "lines", name: "20-day correlation of daily changes", line: { color: C.purple } }], lay("Rolling 20-day correlation of daily changes", { yaxis: { range: [-1, 1], gridcolor: "#1e293b" } }));
+    }
+    function drawHeat() {
+      [...hmCard.children].slice(1).forEach(c => c.remove());
+      let ks = S.filter(inGroup).map(s => s.key);
+      if (st.group === "All") { const seen = {}; ks = S.filter(s => { if (seen[s.group]) return false; seen[s.group] = 1; return true; }).map(s => s.key); }
+      ks = ks.slice(0, 40);
+      const W = Math.max(0, N - WINS[st.win]), dd = {}; ks.forEach(k => dd[k] = diff(V[k]).slice(W));
+      const z = ks.map(a => ks.map(b => { const r = corr(dd[a], dd[b]).r; return isN(r) ? Math.round(r * 100) / 100 : null; }));
+      hmCard.appendChild(el("div", { style: { fontSize: "11.5px", color: C.muted, marginBottom: "4px" } }, st.group === "All" ? "Front quote of each group (pick a group above to see its whole curve). Click a cell to load the pair into Cross-relationship." : `${ks.length} quotes in ${st.group}. Click a cell to load the pair into Cross-relationship.`));
+      const c = chart(Math.max(380, ks.length * 18 + 120)); hmCard.appendChild(c);
+      plot(c, [{ z, x: ks, y: ks, type: "heatmap", zmin: -1, zmax: 1, colorscale: [[0, "#ef4444"], [0.5, "#0b101c"], [1, "#10b981"]], hovertemplate: "%{y} vs %{x}: %{z}<extra></extra>" }],
+        lay(`Correlation of daily changes (${st.win})`, { margin: { l: 110, r: 20, t: 40, b: 110 }, xaxis: { tickangle: -45 }, yaxis: { autorange: "reversed" } }));
+      c.on && c.on("plotly_click", ev => { const p = ev.points[0]; st.x = p.x; st.y = p.y; drawX(); xCard.scrollIntoView({ behavior: "smooth" }); });
+    }
+    function drawAll() { drawCtl(); drawTable(); drawSel(); drawX(); drawHeat(); }
+    drawAll();
+    if (!box._pmTimer) box._pmTimer = setInterval(() => { if (box.offsetParent !== null) renderPriceMon(box); }, 120000);
+  }
+
   // ─── VOLUME & OI TRACKER TAB (/api/voloi + live /api/voloi/live + COT) ───
   // 3-min volume anomaly flags vs a rolling baseline, cumulative signed-volume
   // (buying/selling pressure), daily OI regime (ΔOI vs Δprice), and a
@@ -10763,6 +10943,7 @@
       { name: "Positioning & Pricing", items: [
         { id: "mp", label: "Money Positioning", icon: "💰" },
         { id: "voloi", label: "Volume & OI Tracker", icon: "📊" },
+        { id: "pricemon", label: "Price Monitor", icon: "💹" },
         { id: "pricing", label: "Pricing", icon: "🏷️" },
         { id: "sessp", label: "Session Pricing", icon: "🕒" },
         { id: "xmove", label: "Cross-Asset Moves", icon: "🔀" },
@@ -10854,6 +11035,7 @@
       if (id === "sessp" && !panes.sessp._loaded) { panes.sessp._loaded = true; renderSessPricing(panes.sessp); }
       if (id === "gs" && !panes.gs._loaded) { panes.gs._loaded = true; renderGS(panes.gs); }
       if (id === "ps" && !panes.ps._loaded) { panes.ps._loaded = true; renderPS(panes.ps); }
+      if (id === "pricemon" && !panes.pricemon._loaded) { panes.pricemon._loaded = true; renderPriceMon(panes.pricemon); }
       if (id === "voloi" && !panes.voloi._loaded) { panes.voloi._loaded = true; renderVOLOI(panes.voloi); }
       if (id === "platts" && !panes.platts._loaded) { panes.platts._loaded = true; renderPlatts(panes.platts); }
       if (id === "pbfoe" && !panes.pbfoe._loaded) { panes.pbfoe._loaded = true; renderPlattsBFOE(panes.pbfoe); }
