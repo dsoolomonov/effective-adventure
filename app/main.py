@@ -146,7 +146,7 @@ class PasswordGateMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # Live price / positioning ingest from the local Bloomberg bridge
         # authenticates with a shared token header instead of a session cookie.
-        if path in ("/api/pricing/live", "/api/positioning/live", "/api/voloi/live", "/api/pricemon/live") and request.method == "POST":
+        if path in ("/api/pricing/live", "/api/positioning/live", "/api/voloi/live", "/api/pricemon/live", "/api/oivol/live") and request.method == "POST":
             ingest = request.headers.get("x-ingest-token", "")
             if ingest and _LIVE_INGEST_TOKEN and hmac_compare(ingest, _LIVE_INGEST_TOKEN):
                 return await call_next(request)
@@ -14685,38 +14685,34 @@ async def voloi_live_ingest(request: Request):
     return {"ok": True, "contracts": n, "generated": now}
 
 
-_PRICEMON = None
-_PRICEMON_LOCK = _threading.Lock()
+_TS_STORES = {}
+_TS_LOCK = _threading.Lock()
 
 
-def _pricemon_path():
+def _ts_path(ds):
     d = "/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else os.path.dirname(__file__)
-    return os.path.join(d, "pricemon_live.json")
+    return os.path.join(d, f"{ds}_live.json")
 
 
-def _get_pricemon():
-    """Price Monitor store: {series:{key:meta}, values:{key:{date:value}}, generated, source}.
+def _get_ts(ds):
+    """Bridge time-series store (Price Monitor, OI & volume):
+    {series:{key:meta}, order, values:{key:{date:value}}, generated, source}.
     History is merged across pushes, so it keeps every row the workbook ever sent."""
-    global _PRICEMON
-    if _PRICEMON is None:
+    if ds not in _TS_STORES:
         try:
-            with open(_pricemon_path()) as f:
-                _PRICEMON = _json.load(f)
+            with open(_ts_path(ds)) as f:
+                _TS_STORES[ds] = _json.load(f)
         except Exception:
-            _PRICEMON = {"series": {}, "order": [], "values": {}, "generated": None, "source": None}
-    return _PRICEMON
+            _TS_STORES[ds] = {"series": {}, "order": [], "values": {}, "generated": None, "source": None}
+    return _TS_STORES[ds]
 
 
-@app.post("/api/pricemon/live")
-async def pricemon_live_ingest(request: Request):
-    """Ingest the Price Monitor workbook pushed by the bridge:
-    {data: {series:[{key,group,label,...,live}], dates:[...], values:{key:[...]}}}."""
-    global _PRICEMON
+async def _ts_ingest(ds, request):
     body = await request.json()
     if body.get("clear"):
-        _PRICEMON = None
+        _TS_STORES.pop(ds, None)
         try:
-            os.remove(_pricemon_path())
+            os.remove(_ts_path(ds))
         except FileNotFoundError:
             pass
         return {"ok": True, "cleared": True}
@@ -14726,8 +14722,8 @@ async def pricemon_live_ingest(request: Request):
     dates = data.get("dates") or []
     vals = data.get("values") or {}
     now = datetime.utcnow().isoformat() + "Z"
-    with _PRICEMON_LOCK:
-        st = _get_pricemon()
+    with _TS_LOCK:
+        st = _get_ts(ds)
         order = []
         for m in data["series"]:
             k = m.get("key")
@@ -14743,19 +14739,17 @@ async def pricemon_live_ingest(request: Request):
         st["generated"] = now
         st["source"] = body.get("source", "bloomberg-bridge")
         try:
-            tmp = _pricemon_path() + ".tmp"
+            tmp = _ts_path(ds) + ".tmp"
             with open(tmp, "w") as f:
                 _json.dump(st, f)
-            os.replace(tmp, _pricemon_path())
+            os.replace(tmp, _ts_path(ds))
         except Exception:
             pass
     return {"ok": True, "quotes": len(order), "rows": len(dates), "generated": now}
 
 
-@app.get("/api/pricemon")
-async def pricemon_read():
-    """Price Monitor: aligned daily history (oldest first) + live price per quote."""
-    st = _get_pricemon()
+def _ts_read(ds):
+    st = _get_ts(ds)
     order = [k for k in st.get("order", []) if k in st["series"]]
     dates = sorted({d for k in order for d in st["values"].get(k, {})})
     gen = st.get("generated")
@@ -14768,6 +14762,30 @@ async def pricemon_read():
     return {"series": [st["series"][k] for k in order], "dates": dates,
             "values": {k: [st["values"][k].get(d) for d in dates] for k in order},
             "generated": gen, "age_seconds": age, "source": st.get("source")}
+
+
+@app.post("/api/pricemon/live")
+async def pricemon_live_ingest(request: Request):
+    """Price Monitor workbook pushed by the bridge: {data: {series, dates, values}}."""
+    return await _ts_ingest("pricemon", request)
+
+
+@app.get("/api/pricemon")
+async def pricemon_read():
+    """Price Monitor: aligned daily history (oldest first) + live price per quote."""
+    return _ts_read("pricemon")
+
+
+@app.post("/api/oivol/live")
+async def oivol_live_ingest(request: Request):
+    """'Volume and OI' sheet of the price workbook: daily volume / open interest per contract."""
+    return await _ts_ingest("oivol", request)
+
+
+@app.get("/api/oivol")
+async def oivol_read():
+    """OI & volume: aligned daily history (oldest first) + live value per series."""
+    return _ts_read("oivol")
 
 
 @app.get("/api/voloi/live")

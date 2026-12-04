@@ -105,14 +105,23 @@ def read_excel(cfg):
         if w:
             other_bases.add(os.path.basename(w))
     pm_key = ((cfg.get("pricemon") or {}).get("workbook") or "bloomberg_oil_pricing_history").lower().replace(".xlsx", "").strip()
-    is_other = lambda n: n in other_bases or (pm_key and pm_key in n.lower())
+    pm_sheets = {"PULL", "Volume and OI"}
+
+    def is_other(b):
+        n = b.name
+        if n in other_bases or (pm_key and pm_key in n.lower()):
+            return True
+        try:
+            return bool({sh.name for sh in b.sheets} & pm_sheets)
+        except Exception:  # noqa: BLE001
+            return False
     if wb_name in ("active", "", None):
         wb = xw.books.active
         # If the focused book is one of the non-price books, read prices from a
         # different open book instead (so having them open doesn't clobber prices).
-        if wb is not None and is_other(wb.name):
+        if wb is not None and is_other(wb):
             for b in xw.books:
-                if not is_other(b.name):
+                if not is_other(b):
                     wb = b
                     break
     else:
@@ -594,43 +603,72 @@ def read_blpapi(cfg, state):
     return dict(last)
 
 
-# ─── Price Monitor workbook (bloomberg_oil_pricing_history.xlsx, sheet PULL) ──
-# Rows 10-17 are headers (group, description, ticker, yellow key, security,
-# Bloomberg name, live price, column label); daily history starts at row 18,
-# one column per quote. Every row that carries a date is read: no row limit.
-_PM_HDR_TOP, _PM_DATA_TOP, _PM_CHUNK = 9, 18, 1000
+# ─── Price Monitor workbook (bloomberg_oil_pricing_history.xlsx) ─────────────
+# One column per quote. Column A labels the header rows (Group, What it is,
+# Ticker, Yellow key, Security, Bloomberg name / Field, Current (live), Date);
+# daily history starts on the row after "Date". Works for the PULL sheet
+# (headers rows 9-17) and the Pricing / "Volume and OI" sheets (rows 1-8).
+# Every row that carries a date is read: no row limit.
+_PM_CHUNK = 1000
+_PM_LABELS = {"group": "group", "what it is": "label", "ticker": "ticker", "yellow key": "ykey",
+              "security": "security", "bloomberg name": "name", "field": "field",
+              "current": "live", "contract month": "month"}
+
+
+def _pm_layout(block):
+    """Find the header rows from the labels in column A -> ({role: row}, date_row)."""
+    col = [(r[0] if r else None) for r in block(1, 60, 1, 1)]
+    lab = lambda v: str(v).strip().lower() if isinstance(v, str) else ""
+    try:
+        drow = next(i + 1 for i, v in enumerate(col) if lab(v) == "date")
+    except StopIteration:
+        return {"month": 9, "group": 10, "label": 11, "ticker": 12, "name": 15, "live": 16}, 17
+    rows, r = {}, drow - 1
+    while r >= 1:
+        role = next((v for k, v in _PM_LABELS.items() if lab(col[r - 1]).startswith(k)), None)
+        if role is None:
+            break
+        rows.setdefault(role, r)
+        r -= 1
+    return rows, drow
 
 
 def _pm_parse(block, ncols=702):
     """block(r1, r2, c1, c2) -> list of rows (1-based, inclusive)."""
     import datetime as _dt
-    hdr = block(_PM_HDR_TOP, 17, 1, ncols)
-    row = {r: (hdr[r - _PM_HDR_TOP] if r - _PM_HDR_TOP < len(hdr) else []) for r in range(_PM_HDR_TOP, 18)}
-    at = lambda r, c: (row[r][c] if c < len(row[r]) else None)
+    R, drow = _pm_layout(block)
+    top = min(list(R.values()) + [drow])
+    hdr = block(top, drow, 1, ncols)
+    row = {r: (hdr[r - top] if r - top < len(hdr) else []) for r in range(top, drow + 1)}
+    at = lambda role, c: (row[R[role]][c] if role in R and c < len(row[R[role]]) else None)
+    short = lambda c: row[drow][c] if c < len(row[drow]) else None
     width = max(len(x) for x in hdr)
     cols, date_alt, seen = [], None, {}
     for c in range(1, width):
-        g, tk = at(10, c), at(12, c)
+        g, tk, fld = at("group", c), at("ticker", c), at("field", c)
         if isinstance(g, str) and g.strip().lower().startswith("date check"):
             date_alt = c
             continue
         if not isinstance(tk, str) or not tk.strip():
             continue
-        live = at(16, c)
-        key = tk.strip()
+        live = at("live", c)
+        key = tk.strip() + (f"|{fld.strip()}" if isinstance(fld, str) and fld.strip() else "")
         seen[key] = seen.get(key, 0) + 1
         if seen[key] > 1:
             key = f"{key}#{seen[key]}"
-        cols.append({"c": c, "key": key, "group": (g or "").strip() if isinstance(g, str) else "",
-                     "label": str(at(11, c) or at(17, c) or tk).strip(),
-                     "short": str(at(17, c) or tk).strip(),
-                     "month": at(9, c) if isinstance(at(9, c), str) else None,
-                     "name": at(15, c) if isinstance(at(15, c), str) else None,
+        cols.append({"c": c, "key": key, "ticker": tk.strip(), "group": (g or "").strip() if isinstance(g, str) else "",
+                     "label": str(at("label", c) or short(c) or tk).strip(),
+                     "short": str(short(c) or tk).strip(),
+                     "field": fld.strip() if isinstance(fld, str) else None,
+                     "month": at("month", c) if isinstance(at("month", c), str) else None,
+                     "name": at("name", c) if isinstance(at("name", c), str) else None,
                      "live": float(live) if isinstance(live, (int, float)) and not isinstance(live, bool) else None,
                      "calc": "calculated" in str(g or "").lower()})
+    if not cols:
+        return {"series": [], "dates": [], "values": {}, "asof": _dt.datetime.utcnow().isoformat() + "Z"}
     last_c = max([x["c"] for x in cols] + [date_alt or 0]) + 1
     dates, values = [], {x["key"]: [] for x in cols}
-    r0 = _PM_DATA_TOP
+    r0 = drow + 1
     while True:
         rows = block(r0, r0 + _PM_CHUNK - 1, 1, last_c)
         got = 0
@@ -653,40 +691,71 @@ def _pm_parse(block, ncols=702):
             "asof": _dt.datetime.utcnow().isoformat() + "Z"}
 
 
+_PM_PRICE_SHEETS = ("PULL", "Pricing")
+_PM_OIVOL_SHEETS = ("Volume and OI", "Volume & OI", "Volume")
+
+
 def _pm_find_book(name):
+    """The configured workbook by (partial) name, else any open book with a PULL/Pricing sheet."""
     import xlwings as xw
     key = (name or "bloomberg_oil_pricing_history").lower().replace(".xlsx", "").strip()
-    for app_ in xw.apps:
-        for b in app_.books:
-            if key in b.name.lower().replace(".xlsx", "").strip():
-                return b
+    books = [b for app_ in xw.apps for b in app_.books]
+    for b in books:
+        if key in b.name.lower().replace(".xlsx", "").strip():
+            return b
+    for b in books:
+        if {s.name for s in b.sheets} & set(_PM_PRICE_SHEETS):
+            return b
     raise RuntimeError(f"price monitor workbook not open: {name}")
 
 
-def read_pricemon_excel(cfg):
-    pcfg = cfg.get("pricemon") or {}
-    sh = _pm_find_book(pcfg.get("workbook")).sheets[pcfg.get("sheet", "PULL")]
+def _pm_sheet(book, want, fallbacks):
+    names = [s.name for s in book.sheets]
+    for n in ([want] if want else []) + list(fallbacks):
+        if n in names:
+            return book.sheets[n]
+    return None
+
+
+def _xl_block(sh):
     from xlwings.utils import col_name
 
     def block(r1, r2, c1, c2):
         v = _read_range_retry(sh, f"{col_name(c1)}{r1}:{col_name(c2)}{r2}")
-        return v if isinstance(v, list) and v and isinstance(v[0], list) else [v]
-    return _pm_parse(block)
+        if not isinstance(v, list):
+            return [[v]]
+        return v if v and isinstance(v[0], list) else [[x] for x in v] if c1 == c2 else [v]
+    return block
 
 
-def read_pricemon_file(path, sheet="PULL"):
-    """Offline test: parse a saved copy of the workbook (cached values)."""
+def read_pricemon_excel(cfg):
+    """-> (prices, oivol). oivol is None when the workbook has no volume/OI sheet."""
+    pcfg = cfg.get("pricemon") or {}
+    book = _pm_find_book(pcfg.get("workbook"))
+    sh = _pm_sheet(book, pcfg.get("sheet"), _PM_PRICE_SHEETS)
+    if sh is None:
+        raise RuntimeError(f"no PULL/Pricing sheet in {book.name}")
+    oi_sh = _pm_sheet(book, pcfg.get("oivol_sheet"), _PM_OIVOL_SHEETS)
+    return _pm_parse(_xl_block(sh)), (_pm_parse(_xl_block(oi_sh)) if oi_sh is not None else None)
+
+
+def read_pricemon_file(path, sheet=None):
+    """Offline test: parse a saved copy of the workbook (cached values) -> (prices, oivol)."""
     import openpyxl
-    ws = openpyxl.load_workbook(path, data_only=True, read_only=True)[sheet]
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
 
-    def block(r1, r2, c1, c2):
-        return [list(r) for r in ws.iter_rows(min_row=r1, max_row=r2, min_col=c1,
-                                                max_col=min(c2, ws.max_column), values_only=True)]
-    return _pm_parse(block)
+    def blk(ws):
+        def block(r1, r2, c1, c2):
+            return [list(r) for r in ws.iter_rows(min_row=r1, max_row=r2, min_col=c1,
+                                                    max_col=min(c2, ws.max_column), values_only=True)]
+        return block
+    pick = lambda want, fb: next((wb[n] for n in ([want] if want else []) + list(fb) if n in wb.sheetnames), None)
+    ps, os_ = pick(sheet, _PM_PRICE_SHEETS), pick(None, _PM_OIVOL_SHEETS)
+    return (_pm_parse(blk(ps)) if ps is not None else None), (_pm_parse(blk(os_)) if os_ is not None else None)
 
 
-def push_pricemon(platform_url, token, data, source="bloomberg-bridge"):
-    url = platform_url.rstrip("/") + "/api/pricemon/live"
+def push_pricemon(platform_url, token, data, source="bloomberg-bridge", dataset="pricemon"):
+    url = platform_url.rstrip("/") + f"/api/{dataset}/live"
     body = json.dumps({"data": data, "source": source}).encode()
     req = urllib.request.Request(url, data=body, method="POST",
                                  headers={"Content-Type": "application/json", "X-Ingest-Token": token})
@@ -701,18 +770,22 @@ def push_pricemon(platform_url, token, data, source="bloomberg-bridge"):
 
 def _pricemon_cycle(cfg, platform_url, token):
     try:
-        d = read_pricemon_excel(cfg)
-        if not d["dates"]:
-            print("[bridge] price monitor: no dated rows — is the add-in logged in?")
-            return
-        res = push_pricemon(platform_url, token, d, cfg.get("source", "bloomberg-bridge"))
-        if res.get("error"):
-            print(f"[bridge] price monitor push error: {res['error']}")
-        else:
-            print(f"[bridge] price monitor pushed {len(d['series'])} quotes x {len(d['dates'])} rows "
-                  f"({d['dates'][-1] if d['dates'][-1] > d['dates'][0] else d['dates'][0]}) @ {time.strftime('%H:%M:%S')}")
+        d, oi = read_pricemon_excel(cfg)
     except Exception as e:  # noqa: BLE001
         print(f"[bridge] price monitor read error: {e}")
+        return
+    for name, ds, x in (("price monitor", "pricemon", d), ("OI & volume", "oivol", oi)):
+        if x is None:
+            continue
+        if not x["dates"]:
+            print(f"[bridge] {name}: no dated rows — is the add-in logged in?")
+            continue
+        res = push_pricemon(platform_url, token, x, cfg.get("source", "bloomberg-bridge"), ds)
+        if res.get("error"):
+            print(f"[bridge] {name} push error: {res['error']}")
+        else:
+            print(f"[bridge] {name} pushed {len(x['series'])} series x {len(x['dates'])} rows "
+                  f"({max(x['dates'])}) @ {time.strftime('%H:%M:%S')}")
 
 
 def main():
@@ -724,9 +797,10 @@ def main():
 
     cfg = load_config(args.config)
     if args.pricemon_file:
-        d = read_pricemon_file(args.pricemon_file)
-        print(f"[bridge] {len(d['series'])} quotes x {len(d['dates'])} rows")
-        print(push_pricemon(cfg["platform_url"], cfg["ingest_token"], d))
+        for ds, x in zip(("pricemon", "oivol"), read_pricemon_file(args.pricemon_file)):
+            if x:
+                print(f"[bridge] {ds}: {len(x['series'])} series x {len(x['dates'])} rows")
+                print(push_pricemon(cfg["platform_url"], cfg["ingest_token"], x, dataset=ds))
         return
     platform_url = cfg["platform_url"]
     token = cfg["ingest_token"]

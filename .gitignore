@@ -22,3 +22,5 @@ data/*.csv
 window/seed/
 window/brief/
 window/data/
+app/pricemon_live.json
+app/oivol_live.json
