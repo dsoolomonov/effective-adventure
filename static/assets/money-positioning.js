@@ -6211,9 +6211,13 @@
     G.forEach(g => g.front = (g.contracts[0] || {}).t || (g.tv || "").split("|")[0]);
     // Front-month price on the OI dates (from Price Monitor).
     const pIdx = {}; (P.dates || []).forEach((d, i) => pIdx[d] = i);
-    const priceOn = t => { const a = (P.values || {})[t]; return a ? dates.map(d => pIdx[d] != null ? a[pIdx[d]] : null) : dates.map(() => null); };
+    const pKey = t => { const pv = P.values || {}; if (pv[t]) return t;
+      const c = (P.series || []).filter(x => x.ticker === t); return ((c.find(x => !x.field || x.field === "PX_LAST") || c[0]) || {}).key; };
+    const priceOn = t => { const a = (P.values || {})[pKey(t)]; return a ? dates.map(d => pIdx[d] != null ? a[pIdx[d]] : null) : dates.map(() => null); };
     // Last complete session: today's row is partial until the close.
     const closeIdx = k => { const a = V[k] || []; let last = -1; for (let i = N - 1; i >= 0; i--) if (isN(a[i])) { if (last < 0) last = i; if (dates[i] < today || !today) return i; } return last; };
+    // Index n sessions before i, counting only rows where both series printed.
+    const pairBack = (a, b, i, n) => { let j = i, m = 0; while (j > 0 && m < n) { j--; if (isN(a[j]) && isN(b[j])) m++; } return m === n ? j : -1; };
     const back = (a, i, n) => { let j = i, m = 0; while (j > 0 && m < n) { j--; if (isN(a[j])) m++; } return m === n ? a[j] : null; };
 
     const st = box._ovState || { win: "1Y", sel: G[0].name };
@@ -6228,20 +6232,21 @@
       const d1 = isN(OI) && isN(back(oA, oi, 1)) ? OI - back(oA, oi, 1) : null;
       const d5 = isN(OI) && isN(back(oA, oi, 5)) ? OI - back(oA, oi, 5) : null;
       const d21 = isN(OI) && isN(back(oA, oi, 21)) ? OI - back(oA, oi, 21) : null;
-      const pi = oi, px = pi >= 0 ? pA[pi] : null, px5 = pi >= 0 ? back(pA, pi, 5) : null, dp5 = isN(px) && isN(px5) ? px - px5 : null;
+      const px = oi >= 0 ? pA[oi] : null, j5 = isN(OI) && isN(px) ? pairBack(oA, pA, oi, 5) : -1;
+      const dp5 = j5 >= 0 ? px - pA[j5] : null, r5 = j5 >= 0 ? OI - oA[j5] : null, px0 = j5 >= 0 ? pA[j5] : null;
       const c1 = g.contracts[0], c2 = g.contracts[1];
       const f1 = c1 && c1.oi ? (V[c1.oi] || [])[closeIdx(c1.oi)] : null;
       const v1 = c1 && c1.vol ? (V[c1.vol] || [])[closeIdx(c1.vol)] : null, v2 = c2 && c2.vol ? (V[c2.vol] || [])[closeIdx(c2.vol)] : null;
       let regime = "—", rc = C.muted;
-      if (isN(dp5) && isN(d5)) {
-        if (dp5 > 0 && d5 > 0) { regime = "New longs"; rc = C.green; } else if (dp5 < 0 && d5 > 0) { regime = "New shorts"; rc = C.red; }
-        else if (dp5 > 0 && d5 < 0) { regime = "Short covering"; rc = "#f59e0b"; } else if (dp5 < 0 && d5 < 0) { regime = "Long liquidation"; rc = C.purple; }
+      if (isN(dp5) && isN(r5)) {
+        if (dp5 > 0 && r5 > 0) { regime = "New longs"; rc = C.green; } else if (dp5 < 0 && r5 > 0) { regime = "New shorts"; rc = C.red; }
+        else if (dp5 > 0 && r5 < 0) { regime = "Short covering"; rc = "#f59e0b"; } else if (dp5 < 0 && r5 < 0) { regime = "Long liquidation"; rc = C.purple; }
       }
       const live = s => (S.find(x => x.key === s) || {}).live;
       return { vol, vDate: vi >= 0 ? dates[vi] : null, rv: isN(vol) && avg20 ? vol / avg20 : null, vP: pctl(vA.slice(W, vi + 1), vol),
         OI, oDate: oi >= 0 ? dates[oi] : null, d1, d5, d21, d5p: isN(d5) && isN(OI - d5) && OI - d5 ? 100 * d5 / (OI - d5) : null,
         oP: pctl(oA.slice(W, oi + 1), OI), oZ: (() => { const w = oA.slice(W, oi + 1), s_ = sd(w); return isN(OI) && s_ ? (OI - mean(w)) / s_ : null; })(),
-        px, dp5, regime, rc, front: isN(f1) && OI ? 100 * f1 / OI : null, roll: isN(v1) && isN(v2) && v1 ? v2 / v1 : null,
+        px, dp5, r5, r5p: isN(r5) && OI - r5 ? 100 * r5 / (OI - r5) : null, dp5p: isN(dp5) && px0 ? 100 * dp5 / Math.abs(px0) : null, regime, rc, front: isN(f1) && OI ? 100 * f1 / OI : null, roll: isN(v1) && isN(v2) && v1 ? v2 / v1 : null,
         liveVol: live(g.tv), liveOI: live(g.toi) };
     }
     const plot = (div, tr, lay) => { try { Plotly.newPlot(div, tr, lay, { responsive: true, displayModeBar: false }); } catch (e) { div.textContent = e.message; } };
@@ -6281,7 +6286,7 @@
       const lo = G.filter(g => isN(M[g.name].oP) && M[g.name].oP <= 20).map(g => `${g.name} ${ord(M[g.name].oP)}`);
       const hot = G.filter(g => isN(M[g.name].rv) && M[g.name].rv >= 1.3).map(g => `${g.name} ${M[g.name].rv.toFixed(1)}×`);
       const rolling = G.filter(g => isN(M[g.name].roll) && M[g.name].roll > 1).map(g => g.name);
-      const reg = G.filter(g => M[g.name].regime !== "—").map(g => `${g.name}: ${M[g.name].regime} (OI ${sk(M[g.name].d5)}, px ${isN(M[g.name].dp5) ? (M[g.name].dp5 >= 0 ? "+" : "") + M[g.name].dp5.toFixed(2) : "—"})`);
+      const reg = G.filter(g => M[g.name].regime !== "—").map(g => `${g.name}: ${M[g.name].regime} (OI ${sk(M[g.name].r5)}, px ${isN(M[g.name].dp5) ? (M[g.name].dp5 >= 0 ? "+" : "") + M[g.name].dp5.toFixed(2) : "—"})`);
       const line = (k, v) => el("div", { style: { fontSize: "12.5px", color: C.text, margin: "3px 0" } }, [el("span", { style: { color: C.muted } }, k + ": "), el("span", {}, v)]);
       readCard.appendChild(line("1-week regime", reg.join(" · ") || "—"));
       readCard.appendChild(line(`OI high in ${st.win} range (≥80th pctl)`, hi.join(", ") || "none"));
@@ -6319,7 +6324,7 @@
       plot(c1, [{ x: nm, y: nm.map(n => M[n].oP), type: "bar", name: "OI percentile", marker: { color: nm.map(n => { const p = M[n].oP; return !isN(p) ? "#334155" : p >= 80 ? C.red : p <= 20 ? C.cyan : "#64748b"; }) } },
         { x: nm, y: nm.map(n => M[n].vP), type: "scatter", mode: "markers", name: "volume percentile", marker: { color: C.gold, size: 10, symbol: "diamond" } }],
         lay(`Open interest and volume percentile vs ${st.win} range`, { yaxis: { range: [0, 100], gridcolor: "#1e293b" } }));
-      plot(c2, [{ x: nm.map(n => M[n].d5p), y: nm.map(n => { const m = M[n]; return isN(m.dp5) && isN(m.px) && m.px - m.dp5 ? 100 * m.dp5 / Math.abs(m.px - m.dp5) : null; }), text: nm, mode: "markers+text", textposition: "top center",
+      plot(c2, [{ x: nm.map(n => M[n].r5p), y: nm.map(n => M[n].dp5p), text: nm, mode: "markers+text", textposition: "top center",
         marker: { size: 12, color: nm.map(n => M[n].rc) }, hovertemplate: "%{text}<br>OI Δ1w %{x:.1f}%<br>price Δ1w %{y:.1f}%<extra></extra>" }],
         lay("1-week price change vs open-interest change (%)", { showlegend: false, xaxis: { title: "OI Δ1w %", zeroline: true, zerolinecolor: "#475569", gridcolor: "#1e293b" }, yaxis: { title: "front price Δ1w %", zeroline: true, zerolinecolor: "#475569", gridcolor: "#1e293b" },
           annotations: [["New longs", .98, .98, "right", "top"], ["Short covering", .02, .98, "left", "top"], ["New shorts", .98, .02, "right", "bottom"], ["Long liquidation", .02, .02, "left", "bottom"]].map(([t, x, y, xa, ya]) => ({ text: t, x, y, xref: "paper", yref: "paper", xanchor: xa, yanchor: ya, showarrow: false, font: { size: 10, color: "#64748b" } })) }));
@@ -6344,7 +6349,8 @@
         lay(`${g.name} — volume by contract (roll activity)`, { barmode: "stack" }));
       // Rolling 5-session OI change vs price change.
       const oF = V[g.toi] || [], pF = priceOn(g.front), sx = [], sy = [], st_ = [], ci = [];
-      for (let i = Math.max(5, W); i < N; i++) if (isN(oF[i]) && isN(oF[i - 5]) && isN(pF[i]) && isN(pF[i - 5])) { sx.push(oF[i] - oF[i - 5]); sy.push(pF[i] - pF[i - 5]); st_.push(dates[i]); ci.push(i); }
+      for (let i = W; i < N; i++) { if (!isN(oF[i]) || !isN(pF[i])) continue; const j = pairBack(oF, pF, i, 5);
+        if (j >= 0) { sx.push(oF[i] - oF[j]); sy.push(pF[i] - pF[j]); st_.push(dates[i]); ci.push(i); } }
       plot(c5, [{ x: sx, y: sy, text: st_, mode: "markers", marker: { size: 6, color: ci, colorscale: "Viridis", opacity: .8 }, hovertemplate: "%{text}<br>OI Δ5d %{x:,.0f}<br>price Δ5d %{y:.2f}<extra></extra>", name: "5-day windows" },
         ...(sx.length ? [{ x: [sx[sx.length - 1]], y: [sy[sy.length - 1]], mode: "markers", name: "latest", marker: { color: C.red, size: 12, symbol: "star" } }] : [])],
         lay(`${g.name} — 5-day OI change vs 5-day ${g.front} price change (dark = older)`, { xaxis: { title: "OI Δ5d (lots)", zeroline: true, zerolinecolor: "#475569", gridcolor: "#1e293b" }, yaxis: { title: "price Δ5d", zeroline: true, zerolinecolor: "#475569", gridcolor: "#1e293b" } }));
