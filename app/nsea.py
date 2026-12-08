@@ -280,28 +280,29 @@ def _cfd(kf):
 
 
 def _bbg(ts):
-    """Bloomberg generics from the Price Monitor store: CLn, COn, FDBSMn -> exact months."""
+    """Bloomberg generics from the Price Monitor store: CLn, COn, FDBSMn -> exact months.
+    The live quote of the last push wins over the newest dated row."""
     if not ts or not ts.get("values"):
         return {}, None
-    vals = ts["values"]
+    vals, meta = ts["values"], ts.get("series") or {}
     out = {"CL": {}, "CO": {}, "DBF": {}}
-    day = None
-    for k in list(vals):
-        col = vals.get(k) or {}
-        if col:
-            d = max(col)
-            day = d if day is None or d > day else day
+    hist_day = max((max(c) for c in vals.values() if c), default=None)
+    live_day = (ts.get("generated") or "")[:10] or None
+    has_live = any(isinstance((m or {}).get("live"), (int, float)) for m in meta.values())
+    day = max(d for d in (hist_day, live_day if has_live else None) if d) if (hist_day or has_live) else None
     if not day:
         return {}, None
     wti, brent = live_months("WTI", day), live_months("BRENT", day)
-    for k, col in vals.items():
+    for k in set(vals) | set(meta):
         base = k.split("|")[0].split("#")[0]
-        if not col:
+        lv = (meta.get(k) or {}).get("live")
+        col = vals.get(k) or {}
+        if isinstance(lv, (int, float)) and not isinstance(lv, bool) and live_day == day:
+            v = lv
+        elif col and max(col) == day:
+            v = col[max(col)]
+        else:
             continue
-        d = max(col)
-        if d != day:
-            continue
-        v = col[d]
         if not isinstance(v, (int, float)):
             continue
         for pre, months, key in (("CL", wti, "CL"), ("CO", brent, "CO")):

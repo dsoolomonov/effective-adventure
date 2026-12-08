@@ -50,3 +50,12 @@ def test_kdrive_ingest_rejects_missing_columns(tmp_path, monkeypatch):
     cols = ["date", "instrument", "period", "periodType", "uom", "value"]
     good = {"files": {"GFI_xlsx.csv": {"mtime": "x", "cols": cols, "rows": [["2026-12-07", "TD7", "2027-02-01", "M", "PMT", "23.6"]]}}}
     assert nsea.kdrive_ingest(json.dumps(good).encode(), False)["ok"] is True
+
+
+def test_bbg_prefers_live_quote_of_last_push():
+    ts = {"generated": "2026-12-08T10:00:00Z", "values": {"CL1": {"2026-12-07": 80.0}, "CO1": {"2026-12-07": 90.0}},
+          "series": {"CL1": {"live": 81.5}, "CO1": {}}}
+    out, meta = nsea._bbg(ts)
+    assert meta["date"] == "2026-12-08"
+    assert out["CL"] == {"2027-01": 81.5}
+    assert out["CO"] == {}  # no live quote and no row for the push day: not passed off as current
