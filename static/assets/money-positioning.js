@@ -6476,8 +6476,13 @@
     let D;
     try { const r = await fetch("/api/cot_strategy"); if (!r.ok) throw new Error(await r.text()); D = await r.json(); }
     catch (e) { box.innerHTML = `<div style="color:#ef4444;padding:40px;">Failed to load COT strategy: ${e.message}</div>`; return; }
+    const sig = JSON.stringify([D.uploaded, D.filename, D.asof, ["brent", "wti"].map(m => D.live && D.live[m] && [D.live[m].price, D.live[m].quote])]);
+    if (box._csInit && box._csSig === sig) return;
+    const openNotes = box._csInit ? new Set([...box.querySelectorAll("details[open] > summary")].map(x => x.textContent)) : null;
+    box._csSig = sig;
     box._csInit = true; box.innerHTML = "";
     if (!box._csTimer) box._csTimer = setInterval(() => { if (box.offsetParent !== null) renderCOTStrat(box); }, 60000);
+    const ex = v => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const st = box._csState || (box._csState = { mkt: "brent", weeks: 30 });
     const isN = v => typeof v === "number" && isFinite(v);
     const f1 = (v, d = 1) => isN(v) ? v.toFixed(d) : "—";
@@ -6510,7 +6515,7 @@
     // Live price vs the flip levels
     const L = D.live || {};
     const pxOf = m => (L[m] && isN(L[m].price)) ? L[m].price : (D.pull[m] || {}).price;
-    const liveTxt = m => L[m] ? `${MK[m].short} ${L[m].month || ""} ${f1(L[m].price, 2)} ${L[m].live ? "live" : "close " + (L[m].close_date || "")}` : `${MK[m].short} ${(D.pull[m] || {}).month || ""} ${f1((D.pull[m] || {}).price, 2)} (model pull; no live quote on this contract)`;
+    const liveTxt = m => L[m] ? `${MK[m].short} ${L[m].month || ""} ${f1(L[m].price, 2)} ${L[m].quote || (L[m].live ? "live" : "close " + (L[m].close_date || ""))}` : `${MK[m].short} ${(D.pull[m] || {}).month || ""} ${f1((D.pull[m] || {}).price, 2)} (model pull; no live quote on this contract)`;
     const tierState = m => {
       const px = pxOf(m), k = MK[m].s + "flip";
       return TIERS.map(([t, name]) => { const rows = D.signals.filter(r => tierKey(r.tier) === t && isN(r[k]));
@@ -6559,7 +6564,7 @@
     ];
     const kt = el("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "12.5px" } });
     kt.innerHTML = `<tr style="color:${C.muted};text-align:left"><th style="padding:5px 8px">Metric</th><th style="padding:5px 8px">Brent (ICE)</th><th style="padding:5px 8px">WTI (NYMEX)</th></tr>` +
-      kp.map(([n, f]) => `<tr style="border-top:1px solid ${C.border}"><td style="padding:5px 8px;color:${C.muted}">${n}</td><td style="padding:5px 8px;color:${C.text}">${f("brent")}</td><td style="padding:5px 8px;color:${C.text}">${f("wti")}</td></tr>`).join("");
+      kp.map(([n, f]) => `<tr style="border-top:1px solid ${C.border}"><td style="padding:5px 8px;color:${C.muted}">${ex(n)}</td><td style="padding:5px 8px;color:${C.text}">${ex(f("brent"))}</td><td style="padding:5px 8px;color:${C.text}">${ex(f("wti"))}</td></tr>`).join("");
     box.appendChild(card("What speed funds trade", kt));
 
     // β heatmaps + tier drivers
@@ -6593,9 +6598,9 @@
     // Signal table
     const px = pxOf(st.mkt);
     const stbl = el("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } });
-    stbl.innerHTML = `<tr style="color:${C.muted};text-align:right"><th style="text-align:left;padding:4px 6px">Lookback</th><th style="text-align:left;padding:4px 6px">Tier</th><th style="padding:4px 6px">β (k lots)</th><th style="padding:4px 6px">Signal ${D.signal_dates[0]}</th><th style="padding:4px 6px">Signal ${D.signal_dates[1]}</th><th style="padding:4px 6px">Change</th><th style="padding:4px 6px">Flip price</th><th style="padding:4px 6px">Price − flip</th><th style="padding:4px 6px">At current price</th></tr>` +
+    stbl.innerHTML = `<tr style="color:${C.muted};text-align:right"><th style="text-align:left;padding:4px 6px">Lookback</th><th style="text-align:left;padding:4px 6px">Tier</th><th style="padding:4px 6px">β (k lots)</th><th style="padding:4px 6px">Signal ${ex(D.signal_dates[0])}</th><th style="padding:4px 6px">Signal ${ex(D.signal_dates[1])}</th><th style="padding:4px 6px">Change</th><th style="padding:4px 6px">Flip price</th><th style="padding:4px 6px">Price − flip</th><th style="padding:4px 6px">At current price</th></tr>` +
       D.signals.map(r => { const b = (D.beta.find(x => x.lb === r.lb) || {})[sm.b], s0 = r[sm.s + "0"], s1 = r[sm.s + "1"], fl = r[sm.s + "flip"], dd = isN(px) && isN(fl) ? px - fl : null;
-        return `<tr style="border-top:1px solid ${C.border};text-align:right"><td style="text-align:left;padding:3px 6px;color:${C.text}">${r.lb}d</td><td style="text-align:left;padding:3px 6px;color:${(TIERS.find(t => t[1] === r.tier) || [])[2] || C.muted}">${r.tier}</td>` +
+        return `<tr style="border-top:1px solid ${C.border};text-align:right"><td style="text-align:left;padding:3px 6px;color:${C.text}">${r.lb}d</td><td style="text-align:left;padding:3px 6px;color:${(TIERS.find(t => t[1] === r.tier) || [])[2] || C.muted}">${ex(r.tier)}</td>` +
           `<td style="padding:3px 6px;color:${col(b)}">${sg(b, 2)}</td><td style="padding:3px 6px;color:${col(s0)}">${sg(s0, 2)}</td><td style="padding:3px 6px;color:${col(s1)}">${sg(s1, 2)}</td><td style="padding:3px 6px;color:${col(s1 - s0)}">${sg(isN(s0) && isN(s1) ? s1 - s0 : null, 2)}</td>` +
           `<td style="padding:3px 6px;color:${C.text}">${f1(fl, 2)}</td><td style="padding:3px 6px;color:${col(dd)}">${sg(dd, 2)}</td><td style="padding:3px 6px;color:${col(dd)}">${dd == null ? "—" : dd > 0 ? "long" : "short"}</td></tr>`; }).join("");
     const sw = el("div", { style: { maxHeight: "420px", overflowY: "auto" } }); sw.appendChild(stbl);
@@ -6605,7 +6610,7 @@
     const dt = el("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } });
     let dh = `<tr style="color:${C.muted};text-align:right"><th style="text-align:left;padding:4px 6px">Week to</th>${TIERS.map(t => `<th style="padding:4px 6px;color:${t[2]}">${t[1]}</th>`).join("")}<th style="padding:4px 6px">Model</th><th style="padding:4px 6px">Reported</th><th style="padding:4px 6px">Not trend</th></tr>`;
     ["brent", "wti"].forEach(m => { const d = D.drivers[m] || {};
-      const row = (lab, r, bold) => `<tr style="border-top:1px solid ${C.border};text-align:right;${bold ? "font-weight:700" : ""}"><td style="text-align:left;padding:3px 6px;color:${C.text}">${lab}</td>${TIERS.map(([t]) => `<td style="padding:3px 6px;color:${col(r[t])}">${sg(r[t])}</td>`).join("")}<td style="padding:3px 6px;color:${col(r.model)}">${sg(r.model)}</td><td style="padding:3px 6px;color:${col(r.reported)}">${typeof r.reported === "string" ? r.reported : sg(r.reported)}</td><td style="padding:3px 6px;color:${C.muted}">${isN(r.reported) && isN(r.model) ? sg(r.reported - r.model) : "—"}</td></tr>`;
+      const row = (lab, r, bold) => `<tr style="border-top:1px solid ${C.border};text-align:right;${bold ? "font-weight:700" : ""}"><td style="text-align:left;padding:3px 6px;color:${C.text}">${ex(lab)}</td>${TIERS.map(([t]) => `<td style="padding:3px 6px;color:${col(r[t])}">${sg(r[t])}</td>`).join("")}<td style="padding:3px 6px;color:${col(r.model)}">${sg(r.model)}</td><td style="padding:3px 6px;color:${col(r.reported)}">${typeof r.reported === "string" ? ex(r.reported) : sg(r.reported)}</td><td style="padding:3px 6px;color:${C.muted}">${isN(r.reported) && isN(r.model) ? sg(r.reported - r.model) : "—"}</td></tr>`;
       dh += `<tr><td colspan="8" style="padding:8px 6px 3px;color:${C.gold};font-weight:700">${MK[m].name}</td></tr>` + (d.weeks || []).map(w => row(w.week, w)).join("") +
         (d.five ? row("Five weeks", d.five, true) : "") + (d.share ? `<tr style="text-align:right;color:${C.muted}"><td style="text-align:left;padding:3px 6px">Share of five weeks</td>${TIERS.map(([t]) => `<td style="padding:3px 6px">${pc(d.share[t])}</td>`).join("")}<td colspan="3"></td></tr>` : "") +
         (d.estimate ? row("Model estimate, week to " + (d.estimate.label || ""), d.estimate, true) : ""); });
@@ -6614,8 +6619,9 @@
 
     // Read
     const rd = el("div", {});
-    (D.read || []).forEach(s => { const d = el("details", { open: /shows us|stand now/i.test(s.title) ? "" : null, style: { marginBottom: "6px" } });
-      if (!/shows us|stand now/i.test(s.title)) d.removeAttribute("open");
+    (D.read || []).forEach(s => { const isOpen = openNotes ? openNotes.has(s.title) : /shows us|stand now/i.test(s.title);
+      const d = el("details", { open: isOpen ? "" : null, style: { marginBottom: "6px" } });
+      if (!isOpen) d.removeAttribute("open");
       d.appendChild(el("summary", { style: { cursor: "pointer", color: C.gold, fontWeight: "700", fontSize: "12px" } }, s.title));
       s.lines.forEach(l => d.appendChild(el("div", { style: { color: C.text, fontSize: "12.5px", lineHeight: "1.6", margin: "4px 0 4px 12px" } }, l)));
       rd.appendChild(d); });

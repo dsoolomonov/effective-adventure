@@ -14806,10 +14806,17 @@ async def nsea_kdrive_ingest(request: Request):
 def _cotstrat_live(d):
     """Live price of the contract the workbook's flip levels are quoted on (from the Price Monitor feed)."""
     ts = _get_ts("pricemon")
+    gen = ts.get("generated")
+    try:
+        fresh = (datetime.utcnow() - datetime.fromisoformat(gen.replace("Z", ""))).total_seconds() < 900
+    except (AttributeError, ValueError):
+        fresh = False
+    series = ts.get("series") or {}
     out = {}
     for mkt, pre in (("brent", "CO"), ("wti", "CL")):
         mon = (((d or {}).get("pull") or {}).get(mkt) or {}).get("month", "")[:3].upper()
-        for k, m in (ts.get("series") or {}).items():
+        for k in ts.get("order") or []:
+            m = series.get(k) or {}
             base = k.split("|")[0]
             if not (base.startswith(pre) and base[2:].isdigit()) or not str(m.get("month") or "").upper().startswith(mon):
                 continue
@@ -14818,10 +14825,12 @@ def _cotstrat_live(d):
             last = col[max(col)] if col else None
             px = lv if isinstance(lv, (int, float)) else last
             if isinstance(px, (int, float)):
-                out[mkt] = {"ticker": base, "month": m.get("month"), "price": px, "live": isinstance(lv, (int, float)),
-                            "close": last, "close_date": max(col) if col else None}
+                has_lv = isinstance(lv, (int, float))
+                out[mkt] = {"ticker": base, "month": m.get("month"), "price": px, "live": has_lv and fresh,
+                            "quote": "live" if has_lv and fresh else f"last push {gen[:16].replace('T', ' ')} UTC" if has_lv
+                            else f"close {max(col)}", "close": last, "close_date": max(col) if col else None}
                 break
-    return {"generated": ts.get("generated"), **out}
+    return {"generated": gen, **out}
 
 
 @app.get("/api/cot_strategy")
