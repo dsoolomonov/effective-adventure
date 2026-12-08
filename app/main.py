@@ -51,6 +51,7 @@ from app import crude_daily_live as _cdr_live
 from app import cross_moves_live as _xm_live
 from app import ea_live as _ea_live
 from app import nsea as _nsea
+from app import cot_strategy as _cotstrat
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -14800,6 +14801,46 @@ async def nsea_kdrive_ingest(request: Request):
         return await asyncio.to_thread(_nsea.kdrive_ingest, body, gz)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"bad payload: {e}"[:300]}
+
+
+def _cotstrat_live(d):
+    """Live price of the contract the workbook's flip levels are quoted on (from the Price Monitor feed)."""
+    ts = _get_ts("pricemon")
+    out = {}
+    for mkt, pre in (("brent", "CO"), ("wti", "CL")):
+        mon = (((d or {}).get("pull") or {}).get(mkt) or {}).get("month", "")[:3].upper()
+        for k, m in (ts.get("series") or {}).items():
+            base = k.split("|")[0]
+            if not (base.startswith(pre) and base[2:].isdigit()) or not str(m.get("month") or "").upper().startswith(mon):
+                continue
+            col = (ts.get("values") or {}).get(k) or {}
+            lv = m.get("live")
+            last = col[max(col)] if col else None
+            px = lv if isinstance(lv, (int, float)) else last
+            if isinstance(px, (int, float)):
+                out[mkt] = {"ticker": base, "month": m.get("month"), "price": px, "live": isinstance(lv, (int, float)),
+                            "close": last, "close_date": max(col) if col else None}
+                break
+    return {"generated": ts.get("generated"), **out}
+
+
+@app.get("/api/cot_strategy")
+async def cot_strategy():
+    d = await asyncio.to_thread(_cotstrat.load)
+    if not d:
+        return {"empty": True}
+    return {**d, "live": _cotstrat_live(d)}
+
+
+@app.post("/api/cot_strategy/upload")
+async def cot_strategy_upload(file: UploadFile = File(...)):
+    content = await file.read()
+    try:
+        d = await asyncio.to_thread(_cotstrat.parse, content, file.filename or "")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"Could not read the COT strategy workbook: {e}"[:300])
+    await asyncio.to_thread(_cotstrat.save, d)
+    return {"ok": True, "asof": d["asof"], "weeks": len(d["fit"])}
 
 
 @app.get("/api/nsea/board")

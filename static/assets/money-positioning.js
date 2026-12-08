@@ -6470,6 +6470,204 @@
   // ─── OI & VOLUME ANALYSIS TAB (/api/oivol + /api/pricemon, pushed by the bridge) ───
   // "Volume and OI" sheet of the price workbook: total and per-contract volume /
   // open interest per commodity, read against the front-month price.
+  async function renderCOTStrat(box) {
+    if (!box._csInit) box.innerHTML = '<div style="color:#94a3b8;padding:40px;text-align:center;">Loading COT strategy…</div>';
+    await new Promise(res => loadPlotly(res));
+    let D;
+    try { const r = await fetch("/api/cot_strategy"); if (!r.ok) throw new Error(await r.text()); D = await r.json(); }
+    catch (e) { box.innerHTML = `<div style="color:#ef4444;padding:40px;">Failed to load COT strategy: ${e.message}</div>`; return; }
+    box._csInit = true; box.innerHTML = "";
+    if (!box._csTimer) box._csTimer = setInterval(() => { if (box.offsetParent !== null) renderCOTStrat(box); }, 60000);
+    const st = box._csState || (box._csState = { mkt: "brent", weeks: 30 });
+    const isN = v => typeof v === "number" && isFinite(v);
+    const f1 = (v, d = 1) => isN(v) ? v.toFixed(d) : "—";
+    const sg = (v, d = 1) => isN(v) ? (v > 0 ? "+" : "") + v.toFixed(d) : "—";
+    const pc = v => isN(v) ? Math.round(v * 100) + "%" : "—";
+    const kl = v => isN(v) ? (v > 0 ? "+" : "") + Math.round(v * 1000).toLocaleString("en-US") : "—";
+    const col = v => !isN(v) ? C.muted : v > 0 ? C.green : v < 0 ? C.red : C.muted;
+    const TIERS = [["vf", "Very fast (1-2w)", "#8b5cf6"], ["f", "Fast (1w-1m)", "#3b82f6"], ["m", "Medium (1-6m)", "#c08a2b"], ["s", "Slow (6-12m)", "#9ca3af"]];
+    const tierKey = t => (TIERS.find(x => x[1] === t) || [])[0];
+    const MK = { brent: { name: "Brent (ICE)", short: "Brent", b: "brent", s: "b" }, wti: { name: "WTI (NYMEX)", short: "WTI", b: "wti", s: "w" } };
+
+    // Upload handler + header
+    const up = el("input", { type: "file", accept: ".xlsx", style: { display: "none" } });
+    up.addEventListener("change", async () => {
+      if (!up.files[0]) return; const fd = new FormData(); fd.append("file", up.files[0]);
+      msg.textContent = "Uploading…"; msg.style.color = C.muted;
+      try { const r = await fetch("/api/cot_strategy/upload", { method: "POST", body: fd }); const j = await r.json();
+        if (!r.ok) throw new Error(j.detail || "upload failed"); renderCOTStrat(box); }
+      catch (e) { msg.textContent = e.message; msg.style.color = C.red; }
+    });
+    const msg = el("span", { style: { fontSize: "11px", marginLeft: "8px" } });
+    const btn = el("button", { class: "mp-btn", style: { padding: "5px 12px", background: "#13203a", color: C.text, border: `1px solid ${C.border}`, borderRadius: "6px", cursor: "pointer", fontSize: "12px" }, onClick: () => up.click() }, "Upload new workbook");
+    const head = el("div", { style: { display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "10px" } });
+    head.appendChild(el("div", { style: { fontSize: "20px", fontWeight: "800", color: C.text } }, "COT Strategy · momentum β by speed tier"));
+    if (D.empty) { box.appendChild(head); head.append(btn, up, msg); box.appendChild(card("No model yet", "Upload the momentum_beta_by_speed_tier workbook (sheets READ, BETA, FIT, DRIVERS, SIGNALS).")); return; }
+    head.appendChild(el("span", { style: { fontSize: "12px", color: C.muted } }, `Model as of ${D.asof || "?"} · ${D.fit.length} weeks · ${D.filename || ""}`));
+    head.append(btn, up, msg);
+    box.appendChild(head);
+
+    // Live price vs the flip levels
+    const L = D.live || {};
+    const pxOf = m => (L[m] && isN(L[m].price)) ? L[m].price : (D.pull[m] || {}).price;
+    const liveTxt = m => L[m] ? `${MK[m].short} ${L[m].month || ""} ${f1(L[m].price, 2)} ${L[m].live ? "live" : "close " + (L[m].close_date || "")}` : `${MK[m].short} ${(D.pull[m] || {}).month || ""} ${f1((D.pull[m] || {}).price, 2)} (model pull; no live quote on this contract)`;
+    const tierState = m => {
+      const px = pxOf(m), k = MK[m].s + "flip";
+      return TIERS.map(([t, name]) => { const rows = D.signals.filter(r => tierKey(r.tier) === t && isN(r[k]));
+        return { t, name, long: rows.filter(r => px > r[k]).length, n: rows.length }; });
+    };
+    const nextLevels = m => {
+      const px = pxOf(m), k = MK[m].s + "flip", fl = D.signals.filter(r => isN(r[k]));
+      const below = fl.filter(r => r[k] < px).sort((a, b) => b[k] - a[k]).slice(0, 3);
+      const above = fl.filter(r => r[k] > px).sort((a, b) => a[k] - b[k]).slice(0, 3);
+      return { below, above };
+    };
+    const chips = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "10px" } });
+    ["brent", "wti"].forEach(m => chips.appendChild(el("span", { style: { fontSize: "11px", padding: "3px 9px", borderRadius: "10px", border: `1px solid ${C.border}`, color: L[m] && L[m].live ? C.green : C.muted } }, "● " + liveTxt(m))));
+    box.appendChild(chips);
+
+    // Verdict
+    const vb = (() => {
+      const lines = [];
+      ["brent", "wti"].forEach(m => {
+        const ts = tierState(m), nl = nextLevels(m), oos = (D.fit_stats.oos || {})[MK[m].b], war = (D.check.corr_war || {})[MK[m].b];
+        const longN = ts.reduce((a, x) => a + x.long, 0), N = ts.reduce((a, x) => a + x.n, 0);
+        const trend = isN(war) && war > 0.3 ? "trend market" : "not trading the trend";
+        const est = ((D.drivers[m] || {}).estimate || {}).model;
+        lines.push(`<b>${MK[m].short}</b> (${trend}; explains ${pc(oos)}, war corr ${f1(war, 2)}): at ${f1(pxOf(m), 2)} ${longN}/${N} signals long — ` +
+          ts.map(x => `${x.name.split(" (")[0].toLowerCase()} ${x.long}/${x.n}`).join(", ") +
+          `. Flips below ${nl.below.map(r => r.lb + "d " + f1(r[MK[m].s + "flip"], 2)).join(", ") || "—"}; above ${nl.above.map(r => r.lb + "d " + f1(r[MK[m].s + "flip"], 2)).join(", ") || "—"}. Model flow this week ${kl(est)} lots (typical miss ±${isN((D.check.miss || {})[MK[m].b]) ? Math.round(D.check.miss[MK[m].b] * 1000).toLocaleString("en-US") : "—"}).`);
+      });
+      return lines;
+    })();
+    const vd = el("div", { style: { background: "#0e1628", border: `1px solid ${C.border}`, borderLeft: `3px solid ${C.gold}`, borderRadius: "8px", padding: "10px 14px", marginBottom: "12px", fontSize: "13px", lineHeight: "1.6", color: C.text } });
+    vd.innerHTML = vb.join("<br>") + `<div style="color:${C.muted};font-size:11px;margin-top:4px">Long/short at the current price assumes each average stays where the workbook put it; signals and flip levels refresh when you upload a new workbook.</div>`;
+    box.appendChild(vd);
+
+    // KPI table
+    const kp = [
+      ["Fund flows explained, out of sample", m => pc((D.fit_stats.oos || {})[m])],
+      ["Explained in sample", m => pc((D.fit_stats.ins || {})[m])],
+      ["Correlation model vs reported, whole sample", m => f1((D.check.corr_all || {})[m], 2)],
+      ["Correlation since the war began", m => f1((D.check.corr_war || {})[m], 2)],
+      ["Typical miss, k lots (1 sd)", m => f1((D.check.miss || {})[m], 1)],
+      ["Tier drivers, last 5 weeks", m => { const s = (D.drivers[m] || {}).share || {}, fv = (D.drivers[m] || {}).five || {};
+        return TIERS.map(([t, n]) => `${n.split(" (")[0].toLowerCase()} ${pc(s[t])} (${sg(fv[t], 0)}k)`).join(" · "); }],
+      ["5-week flow, model / reported (k lots)", m => { const fv = (D.drivers[m] || {}).five || {}; return `${sg(fv.model, 1)} / ${sg(fv.reported, 1)}`; }],
+      ["Model estimate, week to " + (((D.drivers.brent || {}).estimate || {}).label || "?"), m => { const e = (D.drivers[m] || {}).estimate || {}; return `${sg(e.model, 1)}k (vf ${sg(e.vf)}, f ${sg(e.f)}, m ${sg(e.m)}, s ${sg(e.s)}) · reported ${e.reported || "—"}`; }],
+      ["Sum of β by tier (k lots)", m => TIERS.map(([t, n]) => `${n.split(" (")[0].toLowerCase()} ${sg(D.beta.filter(r => tierKey(r.tier) === t).reduce((a, r) => a + (r[m] || 0), 0), 0)}`).join(" · ")],
+    ];
+    const kt = el("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "12.5px" } });
+    kt.innerHTML = `<tr style="color:${C.muted};text-align:left"><th style="padding:5px 8px">Metric</th><th style="padding:5px 8px">Brent (ICE)</th><th style="padding:5px 8px">WTI (NYMEX)</th></tr>` +
+      kp.map(([n, f]) => `<tr style="border-top:1px solid ${C.border}"><td style="padding:5px 8px;color:${C.muted}">${n}</td><td style="padding:5px 8px;color:${C.text}">${f("brent")}</td><td style="padding:5px 8px;color:${C.text}">${f("wti")}</td></tr>`).join("");
+    box.appendChild(card("What speed funds trade", kt));
+
+    // β heatmaps + tier drivers
+    const uid = "cs" + Math.random().toString(36).slice(2, 7);
+    const grid2 = el("div", { style: { display: "grid", gridTemplateColumns: "1fr", gap: "0" } });
+    ["brent", "wti"].forEach(m => {
+      const w = el("div", { style: { display: "grid", gridTemplateColumns: "300px 1fr", gap: "12px", alignItems: "center" } });
+      w.appendChild(el("div", { id: `${uid}-td-${m}`, style: { height: "230px" } }));
+      w.appendChild(el("div", { id: `${uid}-hm-${m}`, style: { height: "260px" } }));
+      grid2.appendChild(card(`${MK[m].name}: momentum β by speed tier · explains ${pc((D.fit_stats.oos || {})[m])} out of sample; since the war corr ${f1((D.check.corr_war || {})[m], 2)}`, w));
+    });
+    box.appendChild(grid2);
+
+    // Fit charts
+    const fitRow = el("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" } });
+    const wsel = el("div", { style: { display: "flex", gap: "6px", marginBottom: "8px" } });
+    [["30w", 30], ["1Y", 52], ["All", 1e9]].forEach(([n, v]) => wsel.appendChild(el("button", { style: { padding: "3px 10px", fontSize: "11px", borderRadius: "5px", cursor: "pointer", border: `1px solid ${C.border}`, background: st.weeks === v ? "#1d3557" : "transparent", color: C.text }, onClick: () => { st.weeks = v; renderCOTStrat(box); } }, n)));
+    ["brent", "wti"].forEach(m => { const c = el("div", {}); c.appendChild(el("div", { id: `${uid}-fit-${m}`, style: { height: "330px" } })); fitRow.appendChild(card(`${MK[m].short}: weekly change in fund net position, model vs reported (k lots)`, c)); });
+    box.appendChild(wsel); box.appendChild(fitRow);
+
+    // Signals + flips (market toggle)
+    const msel = el("div", { style: { display: "flex", gap: "6px", marginBottom: "8px" } });
+    ["brent", "wti"].forEach(m => msel.appendChild(el("button", { style: { padding: "3px 12px", fontSize: "11px", borderRadius: "5px", cursor: "pointer", border: `1px solid ${C.border}`, background: st.mkt === m ? "#1d3557" : "transparent", color: C.text }, onClick: () => { st.mkt = m; renderCOTStrat(box); } }, MK[m].short)));
+    box.appendChild(msel);
+    const sigRow = el("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" } });
+    const sm = MK[st.mkt];
+    sigRow.appendChild(card(`${sm.short} signals by lookback: ${D.signal_dates[0]} vs ${D.signal_dates[1]}`, el("div", { id: `${uid}-sig`, style: { height: "340px" } })));
+    sigRow.appendChild(card(`${sm.short}: price where each signal flips (${(D.pull[st.mkt] || {}).month || ""} contract)`, el("div", { id: `${uid}-flip`, style: { height: "340px" } })));
+    box.appendChild(sigRow);
+
+    // Signal table
+    const px = pxOf(st.mkt);
+    const stbl = el("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } });
+    stbl.innerHTML = `<tr style="color:${C.muted};text-align:right"><th style="text-align:left;padding:4px 6px">Lookback</th><th style="text-align:left;padding:4px 6px">Tier</th><th style="padding:4px 6px">β (k lots)</th><th style="padding:4px 6px">Signal ${D.signal_dates[0]}</th><th style="padding:4px 6px">Signal ${D.signal_dates[1]}</th><th style="padding:4px 6px">Change</th><th style="padding:4px 6px">Flip price</th><th style="padding:4px 6px">Price − flip</th><th style="padding:4px 6px">At current price</th></tr>` +
+      D.signals.map(r => { const b = (D.beta.find(x => x.lb === r.lb) || {})[sm.b], s0 = r[sm.s + "0"], s1 = r[sm.s + "1"], fl = r[sm.s + "flip"], dd = isN(px) && isN(fl) ? px - fl : null;
+        return `<tr style="border-top:1px solid ${C.border};text-align:right"><td style="text-align:left;padding:3px 6px;color:${C.text}">${r.lb}d</td><td style="text-align:left;padding:3px 6px;color:${(TIERS.find(t => t[1] === r.tier) || [])[2] || C.muted}">${r.tier}</td>` +
+          `<td style="padding:3px 6px;color:${col(b)}">${sg(b, 2)}</td><td style="padding:3px 6px;color:${col(s0)}">${sg(s0, 2)}</td><td style="padding:3px 6px;color:${col(s1)}">${sg(s1, 2)}</td><td style="padding:3px 6px;color:${col(s1 - s0)}">${sg(isN(s0) && isN(s1) ? s1 - s0 : null, 2)}</td>` +
+          `<td style="padding:3px 6px;color:${C.text}">${f1(fl, 2)}</td><td style="padding:3px 6px;color:${col(dd)}">${sg(dd, 2)}</td><td style="padding:3px 6px;color:${col(dd)}">${dd == null ? "—" : dd > 0 ? "long" : "short"}</td></tr>`; }).join("");
+    const sw = el("div", { style: { maxHeight: "420px", overflowY: "auto" } }); sw.appendChild(stbl);
+    box.appendChild(card(`${sm.short} signal ladder · current price ${f1(px, 2)}`, sw));
+
+    // Drivers table
+    const dt = el("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "12px" } });
+    let dh = `<tr style="color:${C.muted};text-align:right"><th style="text-align:left;padding:4px 6px">Week to</th>${TIERS.map(t => `<th style="padding:4px 6px;color:${t[2]}">${t[1]}</th>`).join("")}<th style="padding:4px 6px">Model</th><th style="padding:4px 6px">Reported</th><th style="padding:4px 6px">Not trend</th></tr>`;
+    ["brent", "wti"].forEach(m => { const d = D.drivers[m] || {};
+      const row = (lab, r, bold) => `<tr style="border-top:1px solid ${C.border};text-align:right;${bold ? "font-weight:700" : ""}"><td style="text-align:left;padding:3px 6px;color:${C.text}">${lab}</td>${TIERS.map(([t]) => `<td style="padding:3px 6px;color:${col(r[t])}">${sg(r[t])}</td>`).join("")}<td style="padding:3px 6px;color:${col(r.model)}">${sg(r.model)}</td><td style="padding:3px 6px;color:${col(r.reported)}">${typeof r.reported === "string" ? r.reported : sg(r.reported)}</td><td style="padding:3px 6px;color:${C.muted}">${isN(r.reported) && isN(r.model) ? sg(r.reported - r.model) : "—"}</td></tr>`;
+      dh += `<tr><td colspan="8" style="padding:8px 6px 3px;color:${C.gold};font-weight:700">${MK[m].name}</td></tr>` + (d.weeks || []).map(w => row(w.week, w)).join("") +
+        (d.five ? row("Five weeks", d.five, true) : "") + (d.share ? `<tr style="text-align:right;color:${C.muted}"><td style="text-align:left;padding:3px 6px">Share of five weeks</td>${TIERS.map(([t]) => `<td style="padding:3px 6px">${pc(d.share[t])}</td>`).join("")}<td colspan="3"></td></tr>` : "") +
+        (d.estimate ? row("Model estimate, week to " + (d.estimate.label || ""), d.estimate, true) : ""); });
+    dt.innerHTML = dh;
+    box.appendChild(card("Tier drivers: where the model-explained flow came from (k lots)", dt));
+
+    // Read
+    const rd = el("div", {});
+    (D.read || []).forEach(s => { const d = el("details", { open: /shows us|stand now/i.test(s.title) ? "" : null, style: { marginBottom: "6px" } });
+      if (!/shows us|stand now/i.test(s.title)) d.removeAttribute("open");
+      d.appendChild(el("summary", { style: { cursor: "pointer", color: C.gold, fontWeight: "700", fontSize: "12px" } }, s.title));
+      s.lines.forEach(l => d.appendChild(el("div", { style: { color: C.text, fontSize: "12.5px", lineHeight: "1.6", margin: "4px 0 4px 12px" } }, l)));
+      rd.appendChild(d); });
+    box.appendChild(card("Desk read (from the workbook)", rd));
+
+    // Charts
+    const ly = (o) => ({ ...plotLayout, paper_bgcolor: "transparent", plot_bgcolor: "transparent", margin: { t: 10, b: 40, l: 55, r: 20 }, ...o });
+    const cfg = { displayModeBar: false, responsive: true };
+    requestAnimationFrame(() => {
+      ["brent", "wti"].forEach(m => {
+        const share = (D.drivers[m] || {}).share || {}, five = (D.drivers[m] || {}).five || {};
+        const ord = [...TIERS].reverse();
+        try { Plotly.newPlot(`${uid}-td-${m}`, [{ type: "bar", orientation: "h", y: ord.map(t => t[1].split(" (")[0]), x: ord.map(t => (share[t[0]] || 0) * 100), marker: { color: ord.map(t => t[2]) },
+          text: ord.map(t => `${pc(share[t[0]])} (${sg(five[t[0]], 0)}k)`), textposition: "outside", hoverinfo: "skip" }],
+          ly({ showlegend: false, title: { text: "Tier drivers, last 5 weeks", font: { size: 11, color: C.muted }, x: 0 }, margin: { t: 28, b: 20, l: 70, r: 80 }, xaxis: { range: [0, 100], showgrid: false, ticksuffix: "%" }, yaxis: { gridcolor: "transparent" } }), cfg); } catch (e) {}
+        const maxN = Math.max(...TIERS.map(([t]) => D.beta.filter(r => tierKey(r.tier) === t).length));
+        const z = [], tx = [];
+        [...TIERS].reverse().forEach(([t]) => { const rows = D.beta.filter(r => tierKey(r.tier) === t); z.push(Array.from({ length: maxN }, (_, i) => rows[i] ? rows[i][m] : null)); tx.push(Array.from({ length: maxN }, (_, i) => rows[i] ? rows[i].lb + "d<br>" + sg(rows[i][m], 1) : "")); });
+        const mx = Math.max(...D.beta.map(r => Math.abs(r[m] || 0)));
+        try { Plotly.newPlot(`${uid}-hm-${m}`, [{ type: "heatmap", z, text: tx, texttemplate: "%{text}", textfont: { size: 9 }, hoverinfo: "text", colorscale: "RdBu", reversescale: true, zmin: -mx, zmax: mx, xgap: 2, ygap: 4,
+          y: [...TIERS].reverse().map(([t, n]) => `${n.split(" (")[0]} · sum ${sg(D.beta.filter(r => tierKey(r.tier) === t).reduce((a, r) => a + (r[m] || 0), 0), 0)}`), colorbar: { title: { text: "β" }, thickness: 10 } }],
+          ly({ showlegend: false, xaxis: { visible: false }, yaxis: { gridcolor: "transparent" }, margin: { t: 6, b: 6, l: 150, r: 10 } }), cfg); } catch (e) {}
+        const F = D.fit.slice(-Math.min(st.weeks, D.fit.length)), e = (D.drivers[m] || {}).estimate || {};
+        const k = MK[m].s; const lastW = F.length ? F[F.length - 1].week : null;
+        const estX = lastW ? new Date(new Date(lastW).getTime() + 7 * 864e5).toISOString().slice(0, 10) : null;
+        try { Plotly.newPlot(`${uid}-fit-${m}`, [
+          { type: "bar", name: "reported", x: F.map(r => r.week), y: F.map(r => r[k + "_rep"]), marker: { color: "#6b7280" } },
+          { type: "scatter", mode: "lines+markers", name: "model", x: F.map(r => r.week), y: F.map(r => r[k + "_mod"]), line: { color: C.blue, width: 2 }, marker: { size: 4 } },
+          ...(isN(e.model) && estX ? [{ type: "scatter", mode: "markers+text", name: "this week (model)", x: [estX], y: [e.model], marker: { color: "#f97316", size: 10 }, text: [sg(e.model, 0)], textposition: "middle right", textfont: { color: "#f97316" } }] : []),
+        ], ly({ yaxis: { gridcolor: "#1e293b", title: { text: "k lots", font: { size: 10 } } }, hovermode: "x unified", legend: { orientation: "h", y: -0.15, font: { size: 11, color: C.text } } }), cfg); } catch (err) {}
+      });
+      const S = D.signals, k = sm.s, shapes = [], ann = [];
+      TIERS.forEach(([t, n, c]) => { const r = S.filter(x => tierKey(x.tier) === t); if (!r.length) return;
+        shapes.push({ type: "rect", xref: "x", yref: "paper", x0: r[0].lb - 2.5, x1: r[r.length - 1].lb + 2.5, y0: 0, y1: 1, fillcolor: c, opacity: 0.07, line: { width: 0 } });
+        ann.push({ x: (r[0].lb + r[r.length - 1].lb) / 2, y: 1, yref: "paper", text: n.split(" (")[0], showarrow: false, font: { size: 10, color: c }, yanchor: "bottom" }); });
+      try { Plotly.newPlot(`${uid}-sig`, [
+        { x: S.map(r => r.lb), y: S.map(r => r[k + "0"]), name: D.signal_dates[0], line: { color: "#9ca3af" } },
+        { x: S.map(r => r.lb), y: S.map(r => r[k + "1"]), name: D.signal_dates[1], line: { color: C.blue, width: 3 } },
+      ], ly({ shapes: [...shapes, { type: "line", xref: "paper", x0: 0, x1: 1, y0: 0, y1: 0, line: { color: "#475569", width: 1 } }], annotations: ann, margin: { t: 22, b: 40, l: 50, r: 20 },
+        xaxis: { title: { text: "lookback, trading days", font: { size: 10 } }, gridcolor: "#1e293b" }, yaxis: { range: [-1, 1], gridcolor: "#1e293b", title: { text: "signal (−1 short … +1 long)", font: { size: 10 } } } }), cfg); } catch (e) {}
+      const hl = [], ha = [];
+      const pull = (D.pull[st.mkt] || {}).price;
+      const lvl = (y, c, t, dash) => { hl.push({ type: "line", xref: "paper", x0: 0, x1: 1, y0: y, y1: y, line: { color: c, width: 1.3, dash: dash || "solid" } }); ha.push({ xref: "paper", x: 1, y, text: t, showarrow: false, xanchor: "right", yanchor: "bottom", font: { size: 10, color: c } }); };
+      if (isN(pull)) lvl(pull, "#94a3b8", `model pull ${f1(pull, 2)}`, "dot");
+      if (L[st.mkt] && isN(L[st.mkt].price)) lvl(L[st.mkt].price, C.green, `${L[st.mkt].live ? "live" : "last"} ${f1(L[st.mkt].price, 2)}`, "dash");
+      if (st.mkt === "brent" && D.vendor) { (D.vendor.buy || []).forEach(v => lvl(v, "#f97316", `vendor buys ${f1(v, 2)}`)); (D.vendor.sell || []).forEach(v => lvl(v, "#f97316", `vendor sells ${f1(v, 2)}`)); }
+      try { Plotly.newPlot(`${uid}-flip`, [{ x: S.map(r => r.lb), y: S.map(r => r[k + "flip"]), name: "flip price", line: { color: C.blue, width: 3 }, hovertemplate: "%{x}d: %{y:.2f}<extra></extra>" }],
+        ly({ shapes: [...shapes, ...hl], annotations: [...ann, ...ha], showlegend: false, margin: { t: 22, b: 40, l: 55, r: 20 }, hovermode: "closest",
+          xaxis: { title: { text: "lookback, trading days", font: { size: 10 } }, gridcolor: "#1e293b" }, yaxis: { gridcolor: "#1e293b", title: { text: "$/bbl", font: { size: 10 } } } }), cfg); } catch (e) {}
+    });
+  }
+
   async function renderOIVol(box) {
     if (!box._ovState) box.innerHTML = '<div style="color:#94a3b8;padding:40px;text-align:center;">Loading OI & Volume…</div>';
     await new Promise(res => loadPlotly(res));
@@ -11434,6 +11632,7 @@
         { id: "voloi", label: "Volume & OI Tracker", icon: "📊" },
         { id: "pricemon", label: "Price Monitor", icon: "💹" },
         { id: "oivol", label: "OI & Volume Analysis", icon: "📈" },
+        { id: "cotstrat", label: "COT Strategy", icon: "🧮" },
         { id: "pricing", label: "Pricing", icon: "🏷️" },
         { id: "sessp", label: "Session Pricing", icon: "🕒" },
         { id: "xmove", label: "Cross-Asset Moves", icon: "🔀" },
@@ -11542,6 +11741,7 @@
       if (id === "bchain" && !panes.bchain._loaded) { panes.bchain._loaded = true; renderBChain(panes.bchain); }
       if (id === "carbs" && !panes.carbs._loaded) { panes.carbs._loaded = true; renderCArbs(panes.carbs); }
       if (id === "nsea" && !panes.nsea._loaded) { panes.nsea._loaded = true; renderNSEA(panes.nsea); }
+      if (id === "cotstrat" && !panes.cotstrat._loaded) { panes.cotstrat._loaded = true; renderCOTStrat(panes.cotstrat); }
       if (id === "dated" && !panes.dated._loaded) { panes.dated._loaded = true; renderDated(panes.dated); }
       if (id === "signal" && !panes.signal._loaded) { panes.signal._loaded = true; renderSignal(panes.signal); }
     }
