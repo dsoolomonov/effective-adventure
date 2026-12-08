@@ -6063,7 +6063,7 @@
 
       function econ(M, sm, spot) {
         const D = sm ? M : addM(M, 1);
-        const roll = sm ? 0 : (CL(M) != null && CL(D) != null ? CL(M) - CL(D) : null);
+        const roll = sm ? 0 : CLCL(M);
         const t25mt = spot ? frMt("TD25", "SPOT") : td25Weighted(M, sm);
         const t25 = td25bbl(t25mt, I.flat_hou_rdam), t25a = td25bbl(t25mt, I.flat_hou_augs);
         const co = CO(D), cl = CL(D), pdb = PDB(D), meh = MEH(M);
