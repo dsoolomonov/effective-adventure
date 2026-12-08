@@ -5,6 +5,7 @@ module only parses and stores it. Upload a new copy to refresh the tab.
 """
 import io
 import json
+import tempfile
 import os
 import re
 from datetime import datetime, date
@@ -161,7 +162,12 @@ def load():
 
 def save(obj):
     p = os.path.join(_data_dir(), NAME)
-    tmp = p + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(obj, fh)
-    os.replace(tmp, p)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(p), prefix=NAME, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(obj, fh)
+        os.replace(tmp, p)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
