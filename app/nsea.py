@@ -405,9 +405,13 @@ def marks_write(body, who="desk"):
             if v is None or v == "":
                 st["marks"].pop(k, None)
                 st["log"].append({"at": now, "by": who, "key": k, "v": None})
-            elif _f(v) is not None:
-                st["marks"][k] = {"v": _f(v), "by": who, "at": now}
-                st["log"].append({"at": now, "by": who, "key": k, "v": _f(v)})
+            else:
+                unit = v.get("u") if isinstance(v, dict) and v.get("u") in ("WSC", "PMT") else None
+                x = _f(v.get("v") if isinstance(v, dict) else v)
+                if x is None:
+                    continue
+                st["marks"][k] = {"v": x, "by": who, "at": now, **({"u": unit} if unit else {})}
+                st["log"].append({"at": now, "by": who, "key": k, "v": x, **({"u": unit} if unit else {})})
         st["log"] = st["log"][-2000:]
         _save("nsea_marks.json", st)
     return st

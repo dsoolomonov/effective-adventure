@@ -6021,7 +6021,7 @@
       // freight in $/mt (point-of-use conversion from native units)
       const frMt = (r, m) => {
         const mk = mark(r + "|" + m);
-        if (mk != null) return unitFor(m) === "WSC" ? mk / 100 * flatOf(r) : mk;
+        if (mk != null) return (MK[r + "|" + m].u || unitFor(m)) === "WSC" ? mk / 100 * flatOf(r) : mk;
         const s = frSrc(r, m); if (!s) return null;
         if (unitFor(m) === "WSC" && isN(s.wsc)) return s.wsc / 100 * flatOf(r);
         if (isN(s.pmt)) return s.pmt;
@@ -6125,7 +6125,7 @@
         const title = mk != null ? `Desk mark ${mk} (${m.by}, ${m.at})` + (autoV != null ? ` · auto ${f2(autoV)} ${autoSrc || ""}` : "") + " · clear the cell to go back to auto"
           : autoV != null ? `Auto: ${autoSrc || ""}` : "No source — type a mark";
         cells["R" + key] = isN(v) ? v.toFixed(2) : null;
-        return `<td data-id="R${key}" class="ed ${mk != null ? "mk" : autoV != null ? "au" : "na"}" title="${esc(title)}"><input data-key="${esc(key)}" value="${isN(v) ? (+v.toFixed(Math.abs(v - +v.toFixed(2)) > 1e-9 && unitTxt !== "WSC" && Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-6 ? 3 : 2)) : ""}" placeholder="–"></td>`;
+        return `<td data-id="R${key}" class="ed ${mk != null ? "mk" : autoV != null ? "au" : "na"}" title="${esc(title)}"><input data-key="${esc(key)}"${/^TD(25|7)\|/.test(key) ? ` data-unit="${unitTxt}"` : ""} value="${isN(v) ? (+v.toFixed(Math.abs(v - +v.toFixed(2)) > 1e-9 && unitTxt !== "WSC" && Math.abs(v * 1000 - Math.round(v * 1000)) < 1e-6 ? 3 : 2)) : ""}" placeholder="–"></td>`;
       };
       const ro = (id, v, title = "") => { cells["R" + id] = isN(v) ? v.toFixed(2) : null; return `<td data-id="R${id}" class="ro" title="${esc(title)}">${f2(v)}</td>`; };
       const frCell = (r, m) => {
@@ -6265,8 +6265,9 @@
         const k = x.dataset.key, t = x.value.trim();
         const v = t === "" ? null : parseFloat(t);
         if (t !== "" && !isFinite(v)) return;
-        if (v == null) delete B.marks[k]; else B.marks[k] = { v, by: "you", at: new Date().toISOString().slice(0, 19) + "Z" };
-        save({ marks: { [k]: v } }); render();
+        const u = x.dataset.unit || undefined;
+        if (v == null) delete B.marks[k]; else B.marks[k] = { v, u, by: "you", at: new Date().toISOString().slice(0, 19) + "Z" };
+        save({ marks: { [k]: v == null ? null : u ? { v, u } : v } }); render();
       });
     }
 

@@ -59,3 +59,9 @@ def test_bbg_prefers_live_quote_of_last_push():
     assert meta["date"] == "2026-12-08"
     assert out["CL"] == {"2027-01": 81.5}
     assert out["CO"] == {}  # no live quote and no row for the push day: not passed off as current
+
+
+def test_freight_mark_keeps_its_unit(tmp_path, monkeypatch):
+    monkeypatch.setattr(nsea, "_data_dir", lambda: str(tmp_path))
+    st = nsea.marks_write({"marks": {"TD7|2027-02": {"v": 23.6, "u": "PMT"}}})
+    assert st["marks"]["TD7|2027-02"]["v"] == 23.6 and st["marks"]["TD7|2027-02"]["u"] == "PMT"
