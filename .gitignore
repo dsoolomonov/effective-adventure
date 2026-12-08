@@ -24,3 +24,5 @@ window/brief/
 window/data/
 app/pricemon_live.json
 app/oivol_live.json
+app/nsea_kdrive.json
+app/nsea_marks.json

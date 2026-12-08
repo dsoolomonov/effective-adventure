@@ -768,6 +768,83 @@ def push_pricemon(platform_url, token, data, source="bloomberg-bridge", dataset=
         return {"error": str(e)}
 
 
+# ───────────── NSEA board: K:\\plm_prices broker files (PVM, PVM CFD, GFI) ─────────────
+# Pushed whenever a file's modification time changes, so the WTI -> NSEA board
+# picks up each new PVM / GFI print within one bridge cycle. Read-only on K:.
+NSEA_DIR = r"K:\plm_prices"
+NSEA_FILES = {
+    "pvm_pm_master.csv": {"WTI FUT", "BRT FUT", "DTD SWP", "DFL SWP/SWP"},
+    "pvm_am_master.csv": {"WTI FUT", "BRT FUT", "DTD SWP", "DFL SWP/SWP"},
+    "pvm_cfd.csv": {"DBF"},
+    "GFI_xlsx.csv": {"TD25", "TD7"},
+    "GFI_josh.csv": {"TD25", "TD7"},
+}
+
+
+def _nsea_read(path, keep):
+    import csv
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rd = csv.DictReader(f)
+        cols = list(rd.fieldnames or [])
+        rows = [[r.get(c) for c in cols] for r in rd if r.get("instrument") in keep]
+    return cols, rows
+
+
+def push_nsea(platform_url, token, files):
+    import gzip
+    import socket
+    url = platform_url.rstrip("/") + "/api/nsea/kdrive"
+    body = gzip.compress(json.dumps({"files": files, "host": socket.gethostname()}).encode())
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json", "Content-Encoding": "gzip", "X-Ingest-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"error": f"HTTP {e.code}: {e.read().decode()[:200]}"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
+def _nsea_cycle(nsea_dir, platform_url, token, state, force=False):
+    """Push every K: file whose mtime changed since the last successful push."""
+    seen = state.setdefault("nsea_mtime", {})
+    if not os.path.isdir(nsea_dir):
+        if state.get("cycle", 0) % 60 == 0:
+            print(f"[bridge] NSEA: {nsea_dir} is NOT reachable — is the K: drive connected? "
+                  "The NSEA board keeps its last values and shows them as stale.")
+        return
+    files = {}
+    for name, keep in NSEA_FILES.items():
+        path = os.path.join(nsea_dir, name)
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            continue
+        if not force and seen.get(name) == mt:
+            continue
+        try:
+            cols, rows = _nsea_read(path, keep)
+        except Exception as e:  # noqa: BLE001 - file mid-write on the share; retry next cycle
+            print(f"[bridge] NSEA: could not read {name} ({e}); retrying")
+            continue
+        if not rows:
+            print(f"[bridge] NSEA: {name} has no usable rows; not pushed")
+            continue
+        files[name] = {"mtime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(mt)),
+                       "cols": cols, "rows": rows, "_mt": mt}
+    if not files:
+        return
+    mts = {n: f.pop("_mt") for n, f in files.items()}
+    res = push_nsea(platform_url, token, files)
+    if res.get("error") or not res.get("ok"):
+        print(f"[bridge] NSEA push error: {res.get('error')}")
+        return
+    seen.update(mts)
+    print(f"[bridge] NSEA pushed " + ", ".join(f"{n} ({len(files[n]['rows'])} rows, {files[n]['mtime']})"
+                                              for n in files) + f" @ {time.strftime('%H:%M:%S')}")
+
+
 def _pricemon_cycle(cfg, platform_url, token):
     try:
         d, oi = read_pricemon_excel(cfg)
@@ -793,9 +870,16 @@ def main():
     ap.add_argument("--config", default=DEFAULT_CONFIG)
     ap.add_argument("--once", action="store_true", help="push once and exit (test)")
     ap.add_argument("--pricemon-file", help="push a saved copy of the price monitor workbook and exit")
+    ap.add_argument("--nsea-once", action="store_true", help="push the K: NSEA files once and exit")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
+    nsea_cfg = cfg.get("nsea") or {}
+    nsea_dir = nsea_cfg.get("dir", NSEA_DIR)
+    nsea_on = nsea_cfg.get("enabled", True)
+    if args.nsea_once:
+        _nsea_cycle(nsea_dir, cfg["platform_url"], cfg["ingest_token"], {}, force=True)
+        return
     if args.pricemon_file:
         for ds, x in zip(("pricemon", "oivol"), read_pricemon_file(args.pricemon_file)):
             if x:
@@ -829,6 +913,7 @@ def main():
     else:
         print("[bridge] volume/OI: OFF (add a \"voloi\" block to "
               "bridge_config.json to enable)")
+    print(f"[bridge] NSEA board files: {'ON  ' + nsea_dir if nsea_on else 'OFF'}")
     print("[bridge] Keep the Bloomberg Terminal + workbook open. Ctrl+C to stop.\n")
 
     if mode == "excel":
@@ -903,6 +988,11 @@ def main():
                 print(f"[bridge] volume/OI read error: {e}")
         if pm_on and (state.get("cycle", 0) % pm_every == 0):
             _pricemon_cycle(cfg, platform_url, token)
+        if nsea_on:
+            try:
+                _nsea_cycle(nsea_dir, platform_url, token, state)
+            except Exception as e:  # noqa: BLE001
+                print(f"[bridge] NSEA error: {e}")
         state["cycle"] = state.get("cycle", 0) + 1
 
         if args.once:

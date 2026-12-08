@@ -50,6 +50,7 @@ from app import crude_diffs_live as _cd_live
 from app import crude_daily_live as _cdr_live
 from app import cross_moves_live as _xm_live
 from app import ea_live as _ea_live
+from app import nsea as _nsea
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -146,7 +147,7 @@ class PasswordGateMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # Live price / positioning ingest from the local Bloomberg bridge
         # authenticates with a shared token header instead of a session cookie.
-        if path in ("/api/pricing/live", "/api/positioning/live", "/api/voloi/live", "/api/pricemon/live", "/api/oivol/live") and request.method == "POST":
+        if path in ("/api/pricing/live", "/api/positioning/live", "/api/voloi/live", "/api/pricemon/live", "/api/oivol/live", "/api/nsea/kdrive") and request.method == "POST":
             ingest = request.headers.get("x-ingest-token", "")
             if ingest and _LIVE_INGEST_TOKEN and hmac_compare(ingest, _LIVE_INGEST_TOKEN):
                 return await call_next(request)
@@ -14786,6 +14787,33 @@ async def oivol_live_ingest(request: Request):
 async def oivol_read():
     """OI & volume: aligned daily history (oldest first) + live value per series."""
     return _ts_read("oivol")
+
+
+# ---------------- WTI Midland -> NSEA board (wtinsea method) ----------------
+
+@app.post("/api/nsea/kdrive")
+async def nsea_kdrive_ingest(request: Request):
+    """K:\\plm_prices files (PVM, PVM CFD, GFI) pushed by the bridge whenever they change."""
+    body = await request.body()
+    gz = request.headers.get("content-encoding", "").lower() == "gzip"
+    try:
+        return await asyncio.to_thread(_nsea.kdrive_ingest, body, gz)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"bad payload: {e}"[:300]}
+
+
+@app.get("/api/nsea/board")
+async def nsea_board():
+    """Curves, marks and inputs for the NSEA board; the board arithmetic runs client-side."""
+    return await asyncio.to_thread(_nsea.board, _spgci_get, _get_ts("pricemon"))
+
+
+@app.post("/api/nsea/marks")
+async def nsea_marks(request: Request):
+    """Shared desk marks and model inputs: {marks: {KEY|YYYY-MM: value|null}, inputs: {...}}."""
+    body = await request.json()
+    st = await asyncio.to_thread(_nsea.marks_write, body if isinstance(body, dict) else {})
+    return {"ok": True, "inputs": st["inputs"], "marks": st["marks"]}
 
 
 @app.get("/api/voloi/live")
