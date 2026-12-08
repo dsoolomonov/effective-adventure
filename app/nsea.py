@@ -29,6 +29,12 @@ KDRIVE_FILES = {
     "GFI_josh.csv": {"TD25", "TD7"},
 }
 
+REQUIRED_COLS = {
+    "pvm": {"date", "instrument", "period", "value"},
+    "pvm_cfd": {"date", "instrument", "period", "periodType", "value"},
+    "gfi": {"date", "instrument", "period", "periodType", "uom", "value"},
+}
+
 PLATTS = {
     "AAYRH00": "MEH Mo01 vs WTI Mo01", "AAYYA00": "MEH Mo02 vs WTI Mo02",
     "ADECD00": "WTI FOB USGC 1st decade vs MEH", "ADECG00": "WTI FOB USGC 2nd decade vs MEH",
@@ -144,12 +150,16 @@ def kdrive_ingest(body: bytes, gz: bool):
         got = {}
         for name, f in files.items():
             rows = f.get("rows") or []
-            if name not in KDRIVE_FILES or not rows:
+            cols = f.get("cols") or []
+            need = REQUIRED_COLS["pvm_cfd" if name == "pvm_cfd.csv" else "gfi" if name.startswith("GFI") else "pvm"]
+            if name not in KDRIVE_FILES or not rows or not isinstance(cols, list) or not need <= set(cols):
+                continue
+            if any(not isinstance(r, list) or len(r) != len(cols) for r in rows):
                 continue
             st["files"][name] = {"mtime": f.get("mtime"), "pushed": now, "cols": f.get("cols"), "rows": rows}
             got[name] = len(rows)
         if not got:
-            return {"ok": False, "error": "no usable rows (empty K: files are rejected)"}
+            return {"ok": False, "error": "no usable files (empty or missing required columns)"}
         st["pushed"] = now
         st["host"] = j.get("host")
         _save("nsea_kdrive.json", st)

@@ -41,3 +41,12 @@ def test_marks_clear_and_set(tmp_path, monkeypatch):
     assert "CLCL|2026-12" not in st["marks"]
     assert st["inputs"]["tvm"] == 0.2 and st["inputs"]["legs"] == "both"
     assert st["marks"]["DOCK1|2027-02"]["v"] == 1.0  # seeded desk mark survives
+
+
+def test_kdrive_ingest_rejects_missing_columns(tmp_path, monkeypatch):
+    monkeypatch.setattr(nsea, "_data_dir", lambda: str(tmp_path))
+    bad = {"files": {"GFI_xlsx.csv": {"mtime": "x", "cols": ["date", "value"], "rows": [["2026-12-07", "1"]]}}}
+    assert nsea.kdrive_ingest(json.dumps(bad).encode(), False)["ok"] is False
+    cols = ["date", "instrument", "period", "periodType", "uom", "value"]
+    good = {"files": {"GFI_xlsx.csv": {"mtime": "x", "cols": cols, "rows": [["2026-12-07", "TD7", "2027-02-01", "M", "PMT", "23.6"]]}}}
+    assert nsea.kdrive_ingest(json.dumps(good).encode(), False)["ok"] is True
