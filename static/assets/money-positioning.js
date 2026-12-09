@@ -5990,6 +5990,485 @@
   // ─── PRICE MONITOR TAB (/api/pricemon, pushed by the Bloomberg bridge) ───
   // Every quote in bloomberg_oil_pricing_history.xlsx: live price, changes,
   // range and percentile vs history, plus cross-relationship charts.
+  // ---------------- DESK TERMINAL: one dense live screen over every feed ----------------
+  async function renderDeskTerm(box) {
+    await new Promise(res => loadPlotly(res));
+    const isN = v => typeof v === "number" && isFinite(v);
+    const ex = v => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const f = (v, d = 2) => isN(v) ? v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) : "—";
+    const sg = (v, d = 2) => isN(v) ? (v >= 0 ? "+" : "") + f(v, d) : "—";
+    const T = { mut: "#5f7090", text: "#d7e3f4", g: "#22e39a", r: "#ff4d6a", c: "#38d9ff", a: "#ffb020", p: "#a78bfa", b: "#3b82f6" };
+    const col = v => !isN(v) ? T.mut : v > 0 ? T.g : v < 0 ? T.r : T.mut;
+    const pcol = p => !isN(p) ? T.mut : p >= 90 ? T.r : p >= 75 ? T.a : p <= 10 ? T.c : p <= 25 ? T.b : T.text;
+    const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const lab = m => /^\d{4}-\d{2}$/.test(m) ? MON[+m.slice(5, 7) - 1] + "-" + m.slice(2, 4) : m;
+    const ageS = iso => {
+      if (!iso) return null; const s = String(iso);
+      const t = Date.parse(s.length <= 10 || /Z$|[+-]\d\d:?\d\d$/.test(s) ? s : s + "Z");
+      return isFinite(t) ? Math.max(0, (Date.now() - t) / 1000) : null;
+    };
+    const ageTxt = s => !isN(s) ? "—" : s < 90 ? Math.round(s) + "s" : s < 5400 ? Math.round(s / 60) + "m" : s < 172800 ? (s / 3600).toFixed(1) + "h" : (s / 86400).toFixed(1) + "d";
+    const FEEDS = {
+      pm: ["/api/pricemon", 15], cot: ["/api/cot_strategy", 60], nsea: ["/api/nsea/board", 30], oi: ["/api/oivol", 300],
+      cd: ["/api/crude_diffs", 600], hz: ["/api/signal/hormuz", 900], out: ["/api/outages", 1800],
+      mp: ["/api/money_positioning", 1800], pos: ["/api/positioning/live", 300],
+    };
+    const st = box._dt || (box._dt = { D: {}, at: {}, err: {}, prev: {}, built: false });
+    const q = id => box.querySelector("#dt-" + id);
+
+    if (!document.getElementById("dt-style")) {
+      const s = document.createElement("style"); s.id = "dt-style";
+      s.textContent = `
+.dt{font-family:'JetBrains Mono','SFMono-Regular',Menlo,Consolas,monospace;color:#d7e3f4;background:#03060c;margin:-22px -26px;padding:10px 12px 24px;min-height:100%}
+.dt-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;flex-wrap:wrap}
+.dt-brand{font-size:13px;font-weight:800;letter-spacing:2px}.dt-brand .lg{color:#38d9ff;text-shadow:0 0 10px #38d9ff}
+.dt-badges{display:flex;gap:6px;flex-wrap:wrap}.dt-clock{font-size:12px;color:#8fa3c4;font-variant-numeric:tabular-nums}
+.dt-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px}
+.dt-p{background:#060b14;border:1px solid #13203a;border-radius:4px;padding:8px 10px;min-width:0;position:relative;overflow:hidden}
+.dt-p:before{content:"";position:absolute;left:0;right:0;top:0;height:1px;background:linear-gradient(90deg,transparent,#38d9ff66,transparent)}
+.dt-h{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;letter-spacing:1.3px;text-transform:uppercase;color:#e6eefb;margin-bottom:6px;font-weight:700}
+.dt-h b:before{content:"■ ";color:#38d9ff;font-size:8px}
+.dt-tag{font-size:9px;padding:1px 6px;border:1px solid #1b2a47;border-radius:2px;color:#5f7090;letter-spacing:.6px;white-space:nowrap;font-weight:500;text-transform:none}
+.dt-tag.ok{color:#22e39a;border-color:#22e39a55}.dt-tag.warn{color:#ffb020;border-color:#ffb02055}.dt-tag.bad{color:#ff4d6a;border-color:#ff4d6a66}
+.dt-sub{font-size:10px;color:#8fa3c4;margin-bottom:4px;min-height:13px;white-space:normal}
+.dt table{width:100%;border-collapse:collapse;font-size:10.5px;font-variant-numeric:tabular-nums}
+.dt td,.dt th{padding:2px 4px;white-space:nowrap;text-align:right}
+.dt th{color:#5f7090;font-weight:500;font-size:9px;letter-spacing:.8px;text-transform:uppercase;border-bottom:1px solid #13203a}
+.dt td:first-child,.dt th:first-child{text-align:left;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+.dt tr:hover td{background:#0b1424}.dt tr.grp td{color:#38d9ff;font-size:9px;letter-spacing:1px;padding-top:5px}
+.dt-mut{color:#5f7090}
+.dt-tape{display:flex;gap:16px;overflow-x:auto;white-space:nowrap;font-size:11px;padding:6px 10px;border:1px solid #13203a;background:#050a12;border-radius:4px;margin-bottom:8px;font-variant-numeric:tabular-nums}
+.dt-q{display:inline-flex;gap:5px;align-items:baseline;padding:0 3px;border-radius:2px}.dt-q i{font-style:normal;color:#5f7090;font-size:9.5px}
+.dt-flash{animation:dtf 1.4s ease-out}@keyframes dtf{0%{background:#38d9ff55}100%{background:transparent}}
+.dt-snap{padding:4px 0 8px;border-bottom:1px dashed #13203a;margin-bottom:6px;font-size:10.5px;line-height:1.5}
+.dt-big{font-size:26px;font-weight:800;letter-spacing:.5px;line-height:1.15;display:inline-block;padding:0 3px;border-radius:2px}
+.dt-log{max-height:520px;overflow:auto}.dt-log div{font-size:10.5px;line-height:1.5;white-space:normal;margin-bottom:3px}
+.dt-log .k{display:inline-block;min-width:40px;padding:0 4px;margin-right:6px;font-size:9px;border-radius:2px;text-align:center;font-weight:800}
+.dt-scroll{max-height:300px;overflow:auto}
+.dt-rng{position:relative;display:inline-block;width:80px;height:8px;background:#0f1a2e;border-radius:2px;vertical-align:middle}
+.dt-rng span{position:absolute;top:-2px;width:3px;height:12px;border-radius:1px}
+.dt-sc{display:inline-block;min-width:24px;text-align:center;font-weight:800;border-radius:2px;padding:0 3px}
+@media (max-width:1350px){.dt-grid>.dt-p{grid-column:span 6 !important}}
+@media (max-width:820px){.dt-grid>.dt-p{grid-column:span 12 !important}}`;
+      document.head.appendChild(s);
+    }
+
+    function build() {
+      const P = (id, title, span, h) => `<div class="dt-p" style="grid-column:span ${span}"><div class="dt-h"><b>${title}</b><span id="dt-${id}-tag" class="dt-tag"></span></div>` +
+        (h ? `<div id="dt-${id}-sub" class="dt-sub"></div><div id="dt-${id}-c" style="height:${h}px"></div>` : `<div id="dt-${id}-b"><span class="dt-mut">loading…</span></div>`) + `</div>`;
+      box.innerHTML = `<div class="dt">
+<div class="dt-top"><div class="dt-brand"><span class="lg">◆</span> SOCAR <span class="dt-mut">//</span> DESK TERMINAL <span class="dt-tag">crude · products · flows · positioning</span></div><div id="dt-badges" class="dt-badges"></div><div id="dt-clock" class="dt-clock"></div></div>
+<div id="dt-tape" class="dt-tape"><span class="dt-mut">connecting to feeds…</span></div>
+<div class="dt-grid">
+${P("snap", "Brent // WTI", 3)}${P("mat", "Curve percentile matrix · 1Y", 5, 250)}${P("radar", "Trend radar · 50 MA signals", 4, 250)}
+${P("ladder", "Score ladder · most stretched vs 1Y", 5)}${P("osc", "Edge oscillator · spread z vs 60d", 4, 250)}${P("nsea", "WTI → NSEA arb $/bbl", 3)}
+${P("flow", "Fund flow model · k lots/wk", 5, 230)}${P("tier", "Tier drivers · last 5 weeks", 3, 230)}${P("oi", "OI / volume regime · 1w", 4)}
+${P("diff", "Crude diffs vs Dated · 52w range", 4)}${P("hz", "Hormuz exits · 7d MA mb/d", 4, 260)}${P("log", "Desk log · numbers → verdict → trade", 4)}
+</div></div>`;
+      st.built = true;
+      if (!st.clock) st.clock = setInterval(() => {
+        const c = q("clock"); if (!c) return; const d = new Date();
+        c.textContent = d.toISOString().slice(11, 19) + " UTC · " + new Date(d.getTime() + 4 * 3600e3).toISOString().slice(11, 16) + " DXB";
+      }, 1000);
+    }
+
+    async function pull(k) {
+      try { const r = await fetch(FEEDS[k][0]); if (!r.ok) throw new Error("HTTP " + r.status); st.D[k] = await r.json(); st.err[k] = null; }
+      catch (e) { st.err[k] = e.message; }
+      st.at[k] = Date.now();
+    }
+    async function cycle(force) {
+      if (st.busy) return; st.busy = true;
+      try {
+        const now = Date.now();
+        const due = Object.keys(FEEDS).filter(k => force || !st.at[k] || now - st.at[k] >= FEEDS[k][1] * 1000);
+        if (due.length) { await Promise.all(due.map(pull)); render(); }
+      } finally { st.busy = false; }
+    }
+
+    const L = extra => Object.assign({
+      paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", uirevision: "dt",
+      font: { family: "JetBrains Mono, Menlo, Consolas, monospace", color: T.mut, size: 9.5 },
+      margin: { l: 36, r: 8, t: 6, b: 24 }, showlegend: false,
+      xaxis: { gridcolor: "#0f1a2e", zerolinecolor: "#1b2a47", tickfont: { size: 9 } },
+      yaxis: { gridcolor: "#0f1a2e", zerolinecolor: "#1b2a47", tickfont: { size: 9 } },
+      hoverlabel: { bgcolor: "#0b1424", bordercolor: "#38d9ff", font: { family: "JetBrains Mono, Menlo, monospace", size: 10, color: T.text } },
+    }, extra || {});
+    const plot = (id, tr, lay) => { const d = q(id + "-c"); if (!d) return; Plotly.react(d, tr, L(lay), { responsive: true, displayModeBar: false }); };
+    const tag = (id, txt, cls) => { const t = q(id + "-tag"); if (t) { t.textContent = txt || ""; t.className = "dt-tag" + (cls ? " " + cls : ""); } };
+    const ageCls = (s, ok, warn) => !isN(s) ? "bad" : s <= ok ? "ok" : s <= warn ? "warn" : "bad";
+    const none = (id, why) => { const b = q(id + "-b") || q(id + "-sub"); if (b) b.innerHTML = `<span class="dt-mut">${ex(why)}</span>`; };
+    const spark = (a, w = 80, h = 16) => {
+      const b = a.filter(isN); if (b.length < 2) return "";
+      const lo = Math.min(...b), hi = Math.max(...b), rg = hi - lo || 1;
+      const pts = a.map((v, i) => isN(v) ? `${(i / (a.length - 1) * w).toFixed(1)},${(h - 1 - (v - lo) / rg * (h - 2)).toFixed(1)}` : null).filter(Boolean).join(" ");
+      return `<svg width="${w}" height="${h}" style="vertical-align:middle"><polyline points="${pts}" fill="none" stroke="${b[b.length - 1] >= b[0] ? T.g : T.r}" stroke-width="1.2"/></svg>`;
+    };
+
+    // Bloomberg Price Monitor helpers (same conventions as the Price Monitor tab)
+    function pmCtx() {
+      const D = st.D.pm; if (!D || !D.series || !D.series.length) return null;
+      const V = D.values, dates = D.dates, N = dates.length, by = {}; D.series.forEach(s => by[s.key] = s);
+      const today = (D.generated || "").slice(0, 10);
+      const lastIdx = k => { const a = V[k] || []; for (let i = a.length - 1; i >= 0; i--) if (isN(a[i])) return i; return -1; };
+      const live = k => { const s = by[k]; if (!s) return null; if (isN(s.live)) return s.live; const i = lastIdx(k); return i >= 0 ? V[k][i] : null; };
+      const ago = (k, n) => { const i = lastIdx(k); if (i < 0) return null; const j = i - (today && dates[i] < today ? n - 1 : n); return j >= 0 && isN(V[k][j]) ? V[k][j] : null; };
+      const win = (k, n = 252) => (V[k] || []).slice(Math.max(0, N - n)).filter(isN);
+      const pct = (k, n = 252) => { const a = win(k, n), v = live(k); return a.length && isN(v) ? 100 * a.filter(x => x <= v).length / a.length : null; };
+      const z = (k, n = 252) => {
+        const a = win(k, n), v = live(k); if (a.length < 5 || !isN(v)) return null;
+        const m = a.reduce((p, r) => p + r, 0) / a.length, s = Math.sqrt(a.reduce((p, r) => p + (r - m) ** 2, 0) / (a.length - 1));
+        return s ? (v - m) / s : null;
+      };
+      const d = (k, n) => { const v = live(k), o = ago(k, n); return isN(v) && isN(o) ? v - o : null; };
+      const idx = {}; dates.forEach((x, i) => idx[x] = i);
+      return { D, V, dates, N, by, live, d, pct, z, win, idx };
+    }
+
+    function rBadges(X) {
+      const now = st.D, B = [];
+      const add = (n, s, cls) => B.push(`<span class="dt-tag ${cls}">${ex(n)} ${ex(s)}</span>`);
+      const pa = X ? (isN(X.D.age_seconds) ? X.D.age_seconds + (Date.now() - st.at.pm) / 1000 : ageS(X.D.generated)) : null;
+      add("BBG", X ? ageTxt(pa) : "off", X ? ageCls(pa, 180, 900) : "bad");
+      const ns = now.nsea && now.nsea.sources; const pv = ns && ns.pvm ? ageS(ns.pvm.mtime) : null;
+      add("K:/PVM", ageTxt(pv), ageCls(pv, 7200, 86400));
+      const cot = now.cot; add("COT", cot ? cot.asof || "—" : "off", cot ? ageCls(ageS(cot.uploaded), 8 * 86400, 15 * 86400) : "bad");
+      const oa = now.oi ? ageS(now.oi.generated) : null; add("OI/VOL", ageTxt(oa), ageCls(oa, 900, 86400));
+      const ca = now.cd ? ageS(now.cd.as_of) : null; add("PLATTS", now.cd ? now.cd.as_of : "off", ageCls(ca, 3 * 86400, 6 * 86400));
+      const ha = now.hz ? ageS(now.hz.end) : null; add("SIGNAL", now.hz ? now.hz.end : "off", ageCls(ha, 3 * 86400, 7 * 86400));
+      const po = now.pos ? now.pos.stale_seconds : null; add("CTA LVLS", ageTxt(po), ageCls(po, 900, 86400));
+      const err = Object.keys(st.err).filter(k => st.err[k]); if (err.length) add("ERR", err.join(","), "bad");
+      q("badges").innerHTML = B.join("");
+    }
+
+    function rTape(X) {
+      const t = q("tape"); if (!X) { t.innerHTML = `<span class="dt-mut">No Bloomberg feed. Start run_bridge.bat on the Bloomberg PC.</span>`; return; }
+      const items = [["CO1", "BRENT"], ["CL1", "WTI"], ["DAT1", "DUBAI"], ["CO1 - CO2", "BRT M1/M2"], ["CL1 - CL2", "WTI M1/M2"], ["CL2 - CO1", "WTI-BRT"], ["CO1 - DAT3", "EFS"],
+        ["FDBSM1", "DFL"], ["HO1", "HO"], ["XB1", "RBOB"], ["QS1", "GASOIL"], ["QSCO1", "GO CRK"], ["HOCL1", "HO CRK"], ["XBCL1", "RB CRK"], ["FJNBM1", "JET CRK"], ["TZT1", "TTF"]];
+      t.innerHTML = items.filter(([k]) => X.by[k]).map(([k, n]) => {
+        const v = X.live(k), d1 = X.d(k, 1), p = X.pct(k), fl = isN(st.prev[k]) && isN(v) && st.prev[k] !== v;
+        return `<span class="dt-q${fl ? " dt-flash" : ""}"><i>${n}</i><b>${f(v, Math.abs(v) >= 1000 ? 0 : 2)}</b><span style="color:${col(d1)}">${sg(d1)}</span><i style="color:${pcol(p)}">p${isN(p) ? Math.round(p) : "—"}</i></span>`;
+      }).join("");
+      items.forEach(([k]) => { if (X.by[k]) st.prev[k] = X.live(k); });
+    }
+
+    function rSnap(X) {
+      const b = q("snap-b"); if (!X) return none("snap", "No Bloomberg feed.");
+      const big = (k, name) => {
+        const v = X.live(k), d1 = X.d(k, 1), d5 = X.d(k, 5), p = X.pct(k), z = X.z(k), fl = isN(st.prev["big" + k]) && st.prev["big" + k] !== v;
+        st.prev["big" + k] = v;
+        return `<div class="dt-snap"><div class="dt-mut">${name} · ${ex((X.by[k] || {}).month || "")}</div><div class="dt-big${fl ? " dt-flash" : ""}">${f(v)}</div>
+<div><span style="color:${col(d1)}">${sg(d1)} d/d</span> · <span style="color:${col(d5)}">${sg(d5)} w/w</span></div>
+<div class="dt-mut">1Y pct <b style="color:${pcol(p)}">${isN(p) ? Math.round(p) : "—"}</b> · z <b style="color:${T.text}">${sg(z, 1)}</b> · range ${f(Math.min(...X.win(k)))}–${f(Math.max(...X.win(k)))}</div></div>`;
+      };
+      const rows = [["CO1 - CO2", "Brent M1/M2"], ["CL1 - CL2", "WTI M1/M2"], ["CL2 - CO1", "WTI-Brent"], ["CO1 - DAT3", "EFS"], ["FDBSM1", "DFL M1"], ["QSCO1", "Gasoil crack"], ["HOCL1", "HO crack"]];
+      b.innerHTML = big("CO1", "BRENT") + big("CL1", "WTI") + `<table><tr><th>Spread</th><th>Live</th><th>w/w</th><th>pct</th></tr>` +
+        rows.filter(([k]) => X.by[k]).map(([k, n]) => { const p = X.pct(k); return `<tr><td>${n}</td><td>${f(X.live(k))}</td><td style="color:${col(X.d(k, 5))}">${sg(X.d(k, 5))}</td><td style="color:${pcol(p)}">${isN(p) ? Math.round(p) : "—"}</td></tr>`; }).join("") + `</table>`;
+      tag("snap", "live " + ageTxt(isN(X.D.age_seconds) ? X.D.age_seconds : ageS(X.D.generated)), ageCls(X.D.age_seconds, 180, 900));
+    }
+
+    function rMatrix(X) {
+      if (!X) return none("mat", "No Bloomberg feed.");
+      const G = [["WTI (NYMEX)", "WTI"], ["Brent (ICE)", "Brent"], ["Dubai swap", "Dubai"], ["Brent/Dubai swap", "Brt/Dub"], ["DFL (Dated to frontline)", "DFL"], ["Heating oil (NYMEX)", "HO"],
+        ["RBOB (NYMEX)", "RBOB"], ["Gasoil (ICE)", "Gasoil"], ["Gasoil crack v Brent", "GO crk"], ["Heating oil crack v WTI", "HO crk"], ["RBOB crack v WTI", "RB crk"], ["EBOB-Brent", "EBOB crk"], ["Jet CIF NWE-Brent", "Jet crk"]];
+      const byG = {}; X.D.series.forEach(s => (byG[s.group] = byG[s.group] || []).push(s));
+      const rows = G.filter(([g]) => byG[g]).reverse();
+      const zz = [], tt = [], hv = [];
+      rows.forEach(([g]) => {
+        const ss = byG[g].slice(0, 6); const zr = [], tr = [], hr = [];
+        for (let i = 0; i < 6; i++) {
+          const s = ss[i]; const p = s ? X.pct(s.key) : null; zr.push(p); tr.push(s && isN(X.live(s.key)) ? f(X.live(s.key)) : "");
+          hr.push(s ? `${s.label}<br>live ${f(X.live(s.key))} · 1Y pct ${isN(p) ? Math.round(p) : "—"} · w/w ${sg(X.d(s.key, 5))}` : "");
+        }
+        zz.push(zr); tt.push(tr); hv.push(hr);
+      });
+      plot("mat", [{ type: "heatmap", z: zz, x: ["M1", "M2", "M3", "M4", "M5", "M6"], y: rows.map(r => r[1]), text: tt, customdata: hv, texttemplate: "%{text}", textfont: { size: 9, color: "#e6eefb" },
+        hovertemplate: "%{customdata}<extra></extra>", zmin: 0, zmax: 100, xgap: 2, ygap: 2, showscale: false,
+        colorscale: [[0, "#0891b2"], [0.15, "#1e3a8a"], [0.35, "#111827"], [0.65, "#111827"], [0.85, "#9a3412"], [1, "#e11d48"]] }],
+        { margin: { l: 58, r: 4, t: 4, b: 20 }, xaxis: { side: "bottom", tickfont: { size: 9 }, showgrid: false, zeroline: false }, yaxis: { tickfont: { size: 9 }, showgrid: false, zeroline: false } });
+      q("mat-sub").innerHTML = `cell = live price · colour = percentile of 1Y range · <span style="color:${T.c}">cyan cheap</span> / <span style="color:${T.r}">red rich</span>`;
+      tag("mat", X.N + " rows");
+    }
+
+    function cotState(C, mkt) {
+      const lv = C.live && C.live[mkt]; const px = lv && isN(lv.price) ? lv.price : (C.pull && C.pull[mkt] || {}).price;
+      const fk = mkt === "brent" ? "bflip" : "wflip"; const fl = (C.signals || []).map(s => s[fk]).filter(isN);
+      if (!isN(px) || !fl.length) return null;
+      const long = fl.filter(v => px > v).length, below = fl.filter(v => v < px), above = fl.filter(v => v > px);
+      return { px, long, n: fl.length, dn: below.length ? Math.max(...below) : null, up: above.length ? Math.min(...above) : null, quote: lv ? lv.quote : "workbook" };
+    }
+
+    function rRadar() {
+      const C = st.D.cot; if (!C || !C.signals) return none("radar", "No COT strategy workbook loaded.");
+      const sig = C.signals, th = s => s.lb / 255 * 360;
+      const tr = [{ type: "scatterpolar", r: Array(73).fill(1.1), theta: [...Array(73).keys()].map(i => i * 5), mode: "lines", line: { color: "#334155", dash: "dot", width: 1 }, hoverinfo: "skip", showlegend: false }];
+      [["brent", "b1", "bflip", T.c, "Brent"], ["wti", "w1", "wflip", T.a, "WTI"]].forEach(([m, k, fk, c, n]) => {
+        const S = cotState(C, m); const px = S ? S.px : null;
+        tr.push({ type: "scatterpolar", name: n, r: sig.map(s => s[k] + 1.1), theta: sig.map(th), mode: "lines+markers", line: { color: c, width: 1.5, shape: "spline" }, fill: "toself", fillcolor: c + "14",
+          marker: { size: 6, color: sig.map(s => isN(px) && isN(s[fk]) ? (px > s[fk] ? T.g : T.r) : "#64748b"), line: { color: c, width: 1 } },
+          customdata: sig.map(s => [s.lb, s[k], s[fk], s.tier]), hovertemplate: n + " %{customdata[0]}d MA · %{customdata[3]}<br>signal %{customdata[1]:.2f} · flips at %{customdata[2]:.2f}<extra></extra>" });
+      });
+      plot("radar", tr, { showlegend: true, legend: { orientation: "h", x: 0, y: -0.02, font: { size: 9, color: T.text } }, margin: { l: 20, r: 20, t: 10, b: 20 },
+        polar: { bgcolor: "rgba(0,0,0,0)", radialaxis: { range: [0, 2.2], showticklabels: false, gridcolor: "#0f1a2e", linecolor: "#13203a" },
+          angularaxis: { rotation: 90, direction: "clockwise", gridcolor: "#13203a", linecolor: "#1b2a47", tickvals: [5, 20, 60, 120, 250].map(v => v / 255 * 360), ticktext: ["5d", "20d", "60d", "120d", "250d"], tickfont: { size: 9 } } } });
+      const line = m => { const S = cotState(C, m); return S ? `<b style="color:${m === "brent" ? T.c : T.a}">${m === "brent" ? "BRENT" : "WTI"}</b> ${S.long}/${S.n} long @ ${f(S.px)} · ↓${f(S.dn)} ↑${f(S.up)}` : ""; };
+      q("radar-sub").innerHTML = line("brent") + "<br>" + line("wti") + ` <span class="dt-mut">· dot = long/short at live price; ring = zero signal</span>`;
+      tag("radar", "wb " + (C.asof || ""), ageCls(ageS(C.uploaded), 8 * 86400, 15 * 86400));
+    }
+
+    function rLadder(X) {
+      const b = q("ladder-b"); if (!X) return none("ladder", "No Bloomberg feed.");
+      const R = X.D.series.map(s => ({ s, p: X.pct(s.key), n: X.win(s.key).length })).filter(o => isN(o.p) && o.n >= 120)
+        .sort((a, c) => Math.abs(c.p - 50) - Math.abs(a.p - 50)).slice(0, 14);
+      b.innerHTML = `<table><tr><th>Score · instrument</th><th>Live</th><th>w/w</th><th>m/m</th><th>z</th><th>60d</th></tr>` + R.map(({ s, p }) => {
+        const nm = s.calc ? s.label : `${s.group.replace(/ \(.*\)$/, "")} ${s.short}`;
+        return `<tr title="${ex(s.label + " · " + s.group)}"><td><span class="dt-sc" style="background:${pcol(p)}22;color:${pcol(p)}">${Math.round(p)}</span> ${ex(nm)}</td><td>${f(X.live(s.key))}</td>
+<td style="color:${col(X.d(s.key, 5))}">${sg(X.d(s.key, 5))}</td><td style="color:${col(X.d(s.key, 21))}">${sg(X.d(s.key, 21))}</td><td>${sg(X.z(s.key), 1)}</td><td>${spark(X.V[s.key].slice(-60))}</td></tr>`;
+      }).join("") + `</table>`;
+      tag("ladder", X.D.series.length + " quotes");
+      st.ladder = R;
+    }
+
+    function rOsc(X) {
+      if (!X) return none("osc", "No Bloomberg feed.");
+      const K = [["CO1 - CO2", "Brent M1/M2", T.c], ["CL2 - CO1", "WTI-Brent", T.a], ["CO1 - DAT3", "EFS", T.p], ["QSCO1", "Gasoil crack", T.g]].filter(([k]) => X.V[k]);
+      const n0 = Math.max(0, X.N - 160), W = 60, tr = [], last = [];
+      K.forEach(([k, n, c], j) => {
+        const a = X.V[k], xs = [], ys = [];
+        for (let i = n0; i < X.N; i++) {
+          const w = a.slice(Math.max(0, i - W + 1), i + 1).filter(isN); if (w.length < 20 || !isN(a[i])) continue;
+          const m = w.reduce((p, r) => p + r, 0) / w.length, s = Math.sqrt(w.reduce((p, r) => p + (r - m) ** 2, 0) / (w.length - 1));
+          if (s) { xs.push(X.dates[i]); ys.push((a[i] - m) / s); }
+        }
+        tr.push({ x: xs, y: ys, name: n, type: "scatter", mode: "lines", line: { color: c, width: j ? 1.2 : 1.6 }, fill: j ? "none" : "tozeroy", fillcolor: c + "22", hovertemplate: n + " z %{y:.2f}<extra>%{x}</extra>" });
+        if (ys.length) last.push(`<span style="color:${c}">${n} ${sg(ys[ys.length - 1], 1)}σ</span>`);
+      });
+      plot("osc", tr, { showlegend: false, shapes: [2, -2].map(y => ({ type: "line", xref: "paper", x0: 0, x1: 1, y0: y, y1: y, line: { color: y > 0 ? T.r + "88" : T.c + "88", dash: "dot", width: 1 } })), yaxis: { gridcolor: "#0f1a2e", zerolinecolor: "#1b2a47", tickfont: { size: 9 }, range: [-3.5, 3.5] } });
+      q("osc-sub").innerHTML = last.join(" · ");
+      tag("osc", "±2σ bands");
+    }
+
+    function rNsea() {
+      const B = st.D.nsea; if (!B || !B.inputs) return none("nsea", "NSEA board unavailable" + (st.err.nsea ? ": " + st.err.nsea : ""));
+      const M = nseaModel(B), cell = v => `<td style="color:${col(v)}">${f(v)}</td>`;
+      const sp = M.econ(M.cur, false, true);
+      let verdict = null;
+      const rows = B.months.slice(0, 8).map(m => {
+        const s = M.econ(m, true, false), x = M.econ(m, false, false);
+        if (!verdict && isN(x.be)) verdict = { m, be: x.be, land: x.landR };
+        return `<tr><td>${lab(m)}</td>${cell(s.be)}${cell(x.be)}<td>${f(x.landR)}</td></tr>`;
+      }).join("");
+      q("nsea-b").innerHTML = (verdict ? `<div style="font-size:11px;margin-bottom:4px">${lab(verdict.m)} XM <b style="color:${col(verdict.be)}">${verdict.be >= 0 ? "OPEN" : "SHUT"} ${f(Math.abs(verdict.be))}</b> · landed Rdam ${f(verdict.land)}</div>` : "") +
+        `<table><tr><th>Load</th><th>SM B/E</th><th>XM B/E</th><th>Land Rdam</th></tr><tr><td>Spot XM</td><td class="dt-mut">—</td>${cell(sp.be)}<td>${f(sp.landR)}</td></tr>${rows}</table>
+<div class="dt-mut" style="font-size:9.5px;margin-top:4px">B/E = TD7 bid − ICE cash offer (MEH + roll + CL−CO + TD25 + TVM + port). Inputs on WTI → NSEA Board tab.</div>`;
+      st.nseaV = verdict;
+      const ga = ageS(B.generated); tag("nsea", ageTxt(ga), ageCls(ga, 120, 900));
+    }
+
+    function rFlow() {
+      const C = st.D.cot; if (!C || !C.fit) return none("flow", "No COT strategy workbook loaded.");
+      const F = C.fit.slice(-52), x = F.map(r => r.week);
+      plot("flow", [
+        { x, y: F.map(r => r.b_rep), type: "bar", name: "Brent reported", marker: { color: F.map(r => r.b_rep >= 0 ? T.g + "99" : T.r + "99") }, hovertemplate: "reported %{y:.1f}k<extra>%{x}</extra>" },
+        { x, y: F.map(r => r.b_mod), type: "scatter", mode: "lines", name: "Brent model", line: { color: T.c, width: 1.6 }, hovertemplate: "Brent model %{y:.1f}k<extra></extra>" },
+        { x, y: F.map(r => r.w_mod), type: "scatter", mode: "lines", name: "WTI model", line: { color: T.a, width: 1, dash: "dot" }, hovertemplate: "WTI model %{y:.1f}k<extra></extra>" }],
+        { hovermode: "x unified", bargap: 0.25 });
+      const fs = C.fit_stats || {}, ck = C.check || {}, eb = ((C.drivers || {}).brent || {}).estimate || {}, ew = ((C.drivers || {}).wti || {}).estimate || {};
+      q("flow-sub").innerHTML = `OOS R² <b style="color:${T.c}">Brent ${f((fs.oos || {}).brent)}</b> · <b style="color:${T.a}">WTI ${f((fs.oos || {}).wti)}</b> · corr since war ${f((ck.corr_war || {}).brent)} / ${f((ck.corr_war || {}).wti)} · est ${ex(eb.label || "")}: Brent <b style="color:${col(eb.model)}">${sg(eb.model, 1)}k</b> WTI <b style="color:${col(ew.model)}">${sg(ew.model, 1)}k</b>`;
+      tag("flow", "52w · bars reported");
+    }
+
+    function rTier() {
+      const C = st.D.cot; if (!C || !C.drivers) return none("tier", "No COT strategy workbook loaded.");
+      const TI = [["vf", "very fast", "#f472b6"], ["f", "fast", T.a], ["m", "medium", T.c], ["s", "slow", T.p]], mk = ["wti", "brent"];
+      plot("tier", TI.map(([k, n, c]) => ({ type: "bar", orientation: "h", name: n, y: ["WTI", "Brent"], x: mk.map(m => 100 * ((C.drivers[m] || {}).share || {})[k]),
+        marker: { color: c }, text: mk.map(m => n + " " + Math.round(100 * ((C.drivers[m] || {}).share || {})[k]) + "%"), textposition: "inside", insidetextanchor: "middle", textfont: { size: 9, color: "#03060c" },
+        hovertemplate: n + " %{x:.1f}%<extra>%{y}</extra>" })), { barmode: "stack", margin: { l: 42, r: 6, t: 4, b: 22 }, xaxis: { range: [0, 100], ticksuffix: "%", gridcolor: "#0f1a2e", tickfont: { size: 9 } } });
+      const sb = {}; (C.beta || []).forEach(r => { sb[r.tier] = sb[r.tier] || { b: 0, w: 0 }; sb[r.tier].b += r.brent; sb[r.tier].w += r.wti; });
+      q("tier-sub").innerHTML = "β sum by tier (Brent / WTI): " + Object.entries(sb).map(([t, v]) => `${ex(t.replace(/\s*\(.*\)/, ""))} ${sg(v.b, 0)}/${sg(v.w, 0)}`).join(" · ");
+      tag("tier", "share of explained flow");
+    }
+
+    function rOI(X) {
+      const O = st.D.oi; if (!O || !O.series) return none("oi", "No OI / volume feed.");
+      const OV = O.values, od = O.dates, rows = [];
+      const G = {}; O.series.forEach(s => { const g = G[s.group] = G[s.group] || { name: s.group }; if (s.field === "FUT_AGGTE_OPEN_INT") { g.oi = s.key; g.tk = s.ticker; } if (s.field === "FUT_AGGTE_VOL") g.vol = s.key; });
+      const regime = (px, oi) => !isN(px) || !isN(oi) ? ["—", T.mut] : px >= 0 && oi >= 0 ? ["new longs", T.g] : px < 0 && oi >= 0 ? ["new shorts", T.r] : px >= 0 ? ["short cover", T.c] : ["long liq.", T.a];
+      Object.values(G).filter(g => g.oi).forEach(g => {
+        const a = OV[g.oi]; let i = a.length - 1; while (i >= 0 && !isN(a[i])) i--; if (i < 5) return;
+        let j = i, n = 0; while (j > 0 && n < 5) { j--; if (isN(a[j])) n++; } if (n < 5) return;
+        const doi = a[i] - a[j];
+        const yr = a.slice(Math.max(0, i - 251), i + 1).filter(isN), p = 100 * yr.filter(v => v <= a[i]).length / yr.length;
+        let dpx = null;
+        if (X && X.V[g.tk]) { const pi = X.idx[od[i]], pj = X.idx[od[j]]; if (pi != null && pj != null && isN(X.V[g.tk][pi]) && isN(X.V[g.tk][pj])) dpx = X.V[g.tk][pi] - X.V[g.tk][pj]; }
+        let vr = null; if (g.vol) { const v = OV[g.vol]; let k = v.length - 1; while (k >= 0 && !isN(v[k])) k--; const w = v.slice(Math.max(0, k - 20), k).filter(isN); if (k >= 0 && w.length) vr = v[k] / (w.reduce((s, x) => s + x, 0) / w.length); }
+        const [rg, rc] = regime(dpx, doi);
+        rows.push({ n: g.name.replace(/ \(.*\)$/, ""), oi: a[i], doi, pc: 100 * doi / a[j], p, dpx, vr, rg, rc, d: od[i] });
+      });
+      st.oiRows = rows;
+      q("oi-b").innerHTML = `<table><tr><th>Market</th><th>OI k</th><th>ΔOI 1w</th><th>pct</th><th>Δpx 1w</th><th>vol/20d</th><th>Regime</th></tr>` + rows.map(r =>
+        `<tr><td>${ex(r.n)}</td><td>${f(r.oi / 1000, 0)}</td><td style="color:${col(r.doi)}">${sg(r.pc, 1)}%</td><td style="color:${pcol(r.p)}">${Math.round(r.p)}</td><td style="color:${col(r.dpx)}">${sg(r.dpx)}</td><td>${isN(r.vr) ? f(r.vr, 2) + "×" : "—"}</td><td style="color:${r.rc};text-align:left">${r.rg}</td></tr>`).join("") +
+        `</table><div class="dt-mut" style="font-size:9.5px;margin-top:4px">Total OI, all months; last OI date ${ex(rows[0] ? rows[0].d : "—")} (OI lags volume by a session).</div>`;
+      const oa = ageS(O.generated); tag("oi", "push " + ageTxt(oa) + " ago", ageCls(oa, 900, 86400));
+    }
+
+    function rDiff() {
+      const D = st.D.cd; if (!D || !D.groups) return none("diff", "No Platts crude diffs.");
+      let h = `<div class="dt-scroll"><table><tr><th>Grade</th><th>Diff</th><th>d/d</th><th>w/w</th><th>52w lo → hi</th></tr>`; const all = [];
+      D.groups.forEach(g => {
+        h += `<tr class="grp"><td colspan="5">${ex(g.short || g.name)}</td></tr>`;
+        g.grades.forEach(x => {
+          const s = x.stats || {}; if (s.status !== "ok") return; all.push({ n: x.name, ...s });
+          const pos = isN(s.hi52) && isN(s.lo52) && s.hi52 > s.lo52 ? Math.max(0, Math.min(1, (s.value - s.lo52) / (s.hi52 - s.lo52))) : null;
+          const pc = isN(pos) ? pcol(pos * 100) : T.mut;
+          h += `<tr title="${ex(x.desc || "")}"><td>${ex(x.name)}</td><td>${f(s.value)}</td><td style="color:${col(s.dod)}">${sg(s.dod)}</td><td style="color:${col(s.wow)}">${sg(s.wow)}</td>
+<td><span class="dt-mut" style="font-size:9px">${f(s.lo52, 1)}</span> <span class="dt-rng">${isN(pos) ? `<span style="left:${(pos * 77).toFixed(0)}px;background:${pc}"></span>` : ""}</span> <span class="dt-mut" style="font-size:9px">${f(s.hi52, 1)}</span></td></tr>`;
+        });
+      });
+      q("diff-b").innerHTML = h + `</table></div>`;
+      st.diffs = all;
+      const ca = ageS(D.as_of); tag("diff", "Platts " + D.as_of, ageCls(ca, 3 * 86400, 6 * 86400));
+    }
+
+    function rHz() {
+      const H = st.D.hz; if (!H || !H.available) return none("hz", "Signal Hormuz feed unavailable.");
+      const n0 = Math.max(0, H.dates.length - 150), ma = a => a.map((_, i) => { const w = a.slice(Math.max(0, i - 6), i + 1).filter(isN); return w.length ? w.reduce((s, x) => s + x, 0) / w.length : null; });
+      const K = [["mainstream", "mainstream", T.c], ["sanctioned", "sanctioned", T.a], ["dark_unsanctioned", "dark", T.p], ["dark_sanctioned", "dark sanctioned", T.r]];
+      const tot = H.dates.map((_, i) => K.reduce((s, [k]) => s + ((H.exit_vol_mb[k] || [])[i] || 0), 0)), tm = ma(tot);
+      plot("hz", K.map(([k, n, c]) => ({ x: H.dates.slice(n0), y: ma(H.exit_vol_mb[k] || []).slice(n0), name: n, type: "scatter", mode: "lines", stackgroup: "one", line: { color: c, width: 0.8 }, fillcolor: c + "66", hovertemplate: n + " %{y:.2f}<extra>%{x}</extra>" })),
+        { hovermode: "x unified", showlegend: true, legend: { orientation: "h", x: 0, y: 1.08, font: { size: 9, color: T.text } }, margin: { l: 30, r: 6, t: 16, b: 22 } });
+      const l7 = tm[tm.length - 1], p30 = tm.length > 37 ? tm[tm.length - 31] : null, pk = Math.max(...tm.filter(isN));
+      q("hz-sub").innerHTML = `latest 7d <b style="color:${T.text}">${f(l7)} mb/d</b> · 30d ago ${f(p30)} · peak ${f(pk)} · laden out last 7d ${(H.counts.out_laden || []).slice(-7).reduce((s, x) => s + (x || 0), 0)} ships`;
+      st.hzV = { l7, p30, pk };
+      const ha = ageS(H.end); tag("hz", "to " + H.end, ageCls(ha, 3 * 86400, 7 * 86400));
+    }
+
+    function rLog(X) {
+      const out = [], add = (k, c, t) => out.push(`<div><span class="k" style="background:${c}22;color:${c}">${k}</span>${t}</div>`);
+      const C = st.D.cot, b = cotState(C || {}, "brent"), w = cotState(C || {}, "wti");
+      if (X) {
+        [["CO1", "Brent"], ["CL1", "WTI"]].forEach(([k, n]) => { if (X.by[k]) add("PX", T.c, `${n} ${f(X.live(k))} (${sg(X.d(k, 1))} d/d, ${sg(X.d(k, 5))} w/w) · 1Y pct ${Math.round(X.pct(k))}`); });
+        if (X.by["CO1 - CO2"]) add("CRV", T.c, `Brent M1/M2 ${f(X.live("CO1 - CO2"))} · pct ${Math.round(X.pct("CO1 - CO2"))} · WTI-Brent ${f(X.live("CL2 - CO1"))} · EFS ${f(X.live("CO1 - DAT3"))}`);
+        (st.ladder || []).slice(0, 3).forEach(o => add("XTRM", pcol(o.p), `${ex(o.s.calc ? o.s.label : o.s.group + " " + o.s.short)} at ${Math.round(o.p)}th pct (${f(X.live(o.s.key))})`));
+      } else add("PX", T.r, "Bloomberg feed offline: start run_bridge.bat on the Bloomberg PC.");
+      if (st.nseaV) add("ARB", col(st.nseaV.be), `${lab(st.nseaV.m)} WTI→NSEA XM ${st.nseaV.be >= 0 ? "open" : "shut"} by ${f(Math.abs(st.nseaV.be))} $/bbl; landed Rdam ${f(st.nseaV.land)}`);
+      if (b) add("COT", T.p, `Brent ${b.long}/${b.n} trend signals long @ ${f(b.px)} (${ex(b.quote)}); next flips ${f(b.dn)} below, ${f(b.up)} above`);
+      if (w) add("COT", T.p, `WTI ${w.long}/${w.n} long @ ${f(w.px)}; corr since war ${f(((C.check || {}).corr_war || {}).wti)} vs Brent ${f(((C.check || {}).corr_war || {}).brent)}`);
+      if (C && C.drivers) { const e = C.drivers.brent.estimate || {}, mi = ((C.check || {}).miss || {}).brent; add("FLOW", T.p, `Model fund flow wk ${ex(e.label || "")}: Brent ${sg(e.model, 1)}k lots (typical miss ±${f(mi, 1)}k), WTI ${sg((C.drivers.wti.estimate || {}).model, 1)}k`); }
+      (st.oiRows || []).filter(r => /WTI|Brent/.test(r.n)).forEach(r => add("OI", r.rc, `${ex(r.n)}: ${r.rg} (OI ${sg(r.pc, 1)}% w/w, ${Math.round(r.p)}th pct of 1Y, as of ${ex(r.d)})`));
+      if (st.diffs && st.diffs.length) { const m = st.diffs.filter(d => isN(d.wow)).sort((a, c) => Math.abs(c.wow) - Math.abs(a.wow))[0]; if (m) add("DIFF", col(m.wow), `Biggest weekly mover: ${ex(m.n)} ${f(m.value)} (${sg(m.wow)} w/w)`); }
+      if (st.hzV) add("HMZ", T.a, `Hormuz exits ${f(st.hzV.l7)} mb/d 7d avg vs ${f(st.hzV.p30)} a month ago (peak ${f(st.hzV.pk)})`);
+      const O = st.D.out; if (O && O.note) add("OUT", T.a, `${ex(O.note.headline)} (${ex(O.report_date)})`);
+      const mp = st.D.mp && st.D.mp.summary; if (mp) add("POS", T.mut, `Money-manager Brent net ${f(mp.net_position / 1000, 0)}k, ${Math.round(mp.net_percentile)}th pct (as of ${ex(mp.latest_date)})`);
+      // verdict, caveat and trade line
+      if (b && w && C) {
+        const cw = ((C.check || {}).corr_war || {});
+        const bTrend = isN(cw.brent) && cw.brent > 0.4, wTrend = isN(cw.wti) && cw.wti > 0.4;
+        const vt = `${bTrend ? "Brent trades as a trend market" : "Brent trend link is weak"} (${b.long}/${b.n} long); ${wTrend ? "WTI is trend-driven too" : "WTI funds are not trend-driven since the war"}. Trend-selling risk sits in ${bTrend && !wTrend ? "Brent, not WTI" : bTrend ? "both" : "neither"}.`;
+        add("VERDICT", T.g, `<b>${vt}</b>`);
+      }
+      const stale = [];
+      if (!X || X.D.age_seconds > 900) stale.push("Bloomberg");
+      if (st.D.oi && ageS(st.D.oi.generated) > 86400) stale.push("OI/volume (" + ageTxt(ageS(st.D.oi.generated)) + ")");
+      if (st.D.pos && st.D.pos.stale_seconds > 86400) stale.push("CTA levels (" + ageTxt(st.D.pos.stale_seconds) + ")");
+      if (mp && ageS(mp.latest_date) > 14 * 86400) stale.push("money-positioning COT (" + ex(mp.latest_date) + ")");
+      add("CAVEAT", T.a, (stale.length ? "Stale: " + stale.join(", ") + ". " : "") + "Flip levels are from the uploaded workbook and don't roll with the averages day to day.");
+      const rd = C && (C.read || []).find(r => /shows|take|trade/i.test(r.title || ""));
+      if (rd && rd.lines && rd.lines.length) add("TRADE", T.g, ex(rd.lines[0].replace(/^\d+\.\s*/, "")) + ` <span class="dt-mut">(workbook read)</span>`);
+      q("log-b").innerHTML = `<div class="dt-log">${out.join("")}</div>`;
+      tag("log", new Date().toISOString().slice(11, 19) + " UTC");
+    }
+
+    function render() {
+      if (!st.built) build();
+      const X = pmCtx();
+      const run = (id, fn) => { try { fn(); } catch (e) { console.error("desk terminal " + id, e); none(id, "error: " + e.message); } };
+      run("badges", () => rBadges(X)); run("tape", () => rTape(X)); run("snap", () => rSnap(X)); run("mat", () => rMatrix(X)); run("radar", rRadar);
+      run("ladder", () => rLadder(X)); run("osc", () => rOsc(X)); run("nsea", rNsea); run("flow", rFlow); run("tier", rTier);
+      run("oi", () => rOI(X)); run("diff", rDiff); run("hz", rHz); run("log", () => rLog(X));
+    }
+
+    if (!st.built) build();
+    if (!st.timer) st.timer = setInterval(() => { if (box.offsetParent !== null) cycle(false); }, 5000);
+    await cycle(!Object.keys(st.D).length);
+  }
+
+  // NSEA economics model (wtinsea method); shared by the NSEA board and the Desk Terminal.
+  function nseaModel(B) {
+    const isN = v => typeof v === "number" && isFinite(v);
+    const addM = (m, k) => { let y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1 + k; y += Math.floor(mo / 12); mo = ((mo % 12) + 12) % 12; return y + "-" + String(mo + 1).padStart(2, "0"); };
+    const TD7_FACTOR = 0.1238571;
+    const I = B.inputs, K = B.curves, MK = B.marks, cur = B.today.slice(0, 7);
+    const yr = B.today.slice(0, 4);
+    const mark = k => MK[k] && isN(MK[k].v) ? MK[k].v : null;
+    const unitFor = m => (m === "SPOT" || m === "BALMO" || m.slice(0, 4) <= yr) ? "WSC" : "PMT";
+    const flatOf = r => r === "TD25" ? I.flat_td25 : I.flat_td7;
+    const frSrc = (r, m) => m === "SPOT" ? B.spot[r] : m === "BALMO" ? B.balmo[r] : (K[r] || {})[m];
+    // freight in $/mt (point-of-use conversion from native units)
+    const frMt = (r, m) => {
+      const mk = mark(r + "|" + m);
+      if (mk != null) return (MK[r + "|" + m].u || unitFor(m)) === "WSC" ? mk / 100 * flatOf(r) : mk;
+      const s = frSrc(r, m); if (!s) return null;
+      if (unitFor(m) === "WSC" && isN(s.wsc)) return s.wsc / 100 * flatOf(r);
+      if (isN(s.pmt)) return s.pmt;
+      return isN(s.wsc) ? s.wsc / 100 * flatOf(r) : null;
+    };
+    const frNative = (r, m) => { const mt = frMt(r, m); if (mt == null) return null; return unitFor(m) === "WSC" ? mt / flatOf(r) * 100 : mt; };
+    const scale = 700 / I.cargo_kb;
+    const td25bbl = (mt, flat) => mt == null ? null : mt / I.flat_td25 * flat * 0.10 * scale;
+    const td7bbl = mt => mt == null ? null : mt / I.flat_td7 * TD7_FACTOR * I.td7_esc * scale;
+    // current month freight leg = Balmo; earlier months are gone
+    const legMt = (r, m) => m < cur ? null : m === cur ? (frMt(r, "BALMO") ?? frMt(r, m)) : frMt(r, m);
+    const td25Weighted = (M, sm) => {
+      const legs = sm ? [[addM(M, -1), I.sm_m0, false], [M, I.sm_m1, true]] : [[M, I.xm_m1, true], [addM(M, 1), I.xm_m2, false]];
+      let w = 0, s = 0;
+      for (const [m, wt, isM] of legs) {
+        if (!(wt > 0)) continue;
+        const v = legMt("TD25", m);
+        if (v == null) { if (isM) return null; continue; }
+        w += wt; s += wt * v;
+      }
+      return w > 0 ? s / w : null;
+    };
+    const auto = (k, m) => { const s = (K[k] || {})[m]; return s && isN(s.v) ? s.v : null; };
+    const pick = (k, m) => { const mk = mark(k + "|" + m); return mk != null ? mk : auto(k, m); };
+    const CLraw = m => auto("CL", m);
+    const CLCL = m => { const mk = mark("CLCL|" + m); if (mk != null) return mk; const a = CLraw(m), b = CLraw(addM(m, 1)); return a != null && b != null ? a - b : null; };
+    const CL = m => { const a = CLraw(m); if (a != null) return a; if (m < cur) return null; const n = CLraw(addM(m, 1)), r = mark("CLCL|" + m); return n != null && r != null ? n + r : null; };
+    const CO = m => auto("CO", m);
+    const MEH = m => {
+      const v = pick("MEH", m); if (v != null) return v;
+      const roll = mark("MEHROLL|" + m), nx = pick("MEH", addM(m, 1)), cc = CLCL(m);
+      return roll != null && nx != null && cc != null ? nx + roll - cc : null;
+    };
+    const MEHROLL = m => { const mk = mark("MEHROLL|" + m); if (mk != null) return mk; const a = MEH(m), b = MEH(addM(m, 1)), c = CLCL(m); return a != null && b != null && c != null ? a + c - b : null; };
+    const DBF = m => pick("DBF", m);
+    const PDB = m => { const cy = auto("CY", m), d = DBF(m); return cy != null && d != null ? cy + d : null; };
+    const DOCK = (n, m) => pick("DOCK" + n, m);
+    const add = (...a) => a.some(x => x == null) ? null : a.reduce((p, q) => p + q, 0);
+
+    function econ(M, sm, spot) {
+      const D = sm ? M : addM(M, 1);
+      const roll = sm ? 0 : CLCL(M);
+      const t25mt = spot ? frMt("TD25", "SPOT") : td25Weighted(M, sm);
+      const t25 = td25bbl(t25mt, I.flat_hou_rdam), t25a = td25bbl(t25mt, I.flat_hou_augs);
+      const co = CO(D), cl = CL(D), pdb = PDB(D), meh = MEH(M);
+      const arb = cl != null && co != null ? cl - co : null;
+      const t7 = td7bbl(spot ? frMt("TD7", "SPOT") : legMt("TD7", D));
+      const offer = co == null ? null : add(meh, roll, arb, t25, I.tvm, I.port_rdam);
+      const bid = co == null ? null : add(t7, I.port_rdam);
+      const be = offer != null && bid != null ? bid - offer : null;
+      const bidDtd = add(bid, co, pdb != null ? -pdb : null);
+      const dk = DOCK(sm ? 1 : 3, M);
+      const clp = cl != null && pdb != null ? cl - pdb : null;
+      const landR = add(dk, meh, roll, clp, t25, I.port_rdam);
+      const landA = add(dk, meh, roll, clp, t25a, I.port_augs);
+      return { M, D, sm, spot, offer, bid, be, landR, landA, bidDtd, hart: bidDtd != null ? bidDtd - I.hartree : null,
+               parts: { meh, roll, arb, t25, t25a, t7, co, cl, pdb, dk, clp, t25mt } };
+    }
+    return { cur, unitFor, frNative, frSrc, td25bbl, td7bbl, CL, CO, CLCL, MEH, MEHROLL, DBF, PDB, DOCK, econ, mark, auto };
+  }
+
   // ---------------- WTI Midland -> NSEA board (wtinsea method) ----------------
   async function renderNSEA(box) {
     const isN = v => typeof v === "number" && isFinite(v);
@@ -6011,77 +6490,7 @@
     }
     try { await load(); } catch (e) { box.innerHTML = `<div style="color:#ef4444;padding:40px;">Failed to load NSEA board: ${esc(e.message)}</div>`; return; }
 
-    function model() {
-      const B = ns.B, I = B.inputs, K = B.curves, MK = B.marks, cur = B.today.slice(0, 7);
-      const yr = B.today.slice(0, 4);
-      const mark = k => MK[k] && isN(MK[k].v) ? MK[k].v : null;
-      const unitFor = m => (m === "SPOT" || m === "BALMO" || m.slice(0, 4) <= yr) ? "WSC" : "PMT";
-      const flatOf = r => r === "TD25" ? I.flat_td25 : I.flat_td7;
-      const frSrc = (r, m) => m === "SPOT" ? B.spot[r] : m === "BALMO" ? B.balmo[r] : (K[r] || {})[m];
-      // freight in $/mt (point-of-use conversion from native units)
-      const frMt = (r, m) => {
-        const mk = mark(r + "|" + m);
-        if (mk != null) return (MK[r + "|" + m].u || unitFor(m)) === "WSC" ? mk / 100 * flatOf(r) : mk;
-        const s = frSrc(r, m); if (!s) return null;
-        if (unitFor(m) === "WSC" && isN(s.wsc)) return s.wsc / 100 * flatOf(r);
-        if (isN(s.pmt)) return s.pmt;
-        return isN(s.wsc) ? s.wsc / 100 * flatOf(r) : null;
-      };
-      const frNative = (r, m) => { const mt = frMt(r, m); if (mt == null) return null; return unitFor(m) === "WSC" ? mt / flatOf(r) * 100 : mt; };
-      const scale = 700 / I.cargo_kb;
-      const td25bbl = (mt, flat) => mt == null ? null : mt / I.flat_td25 * flat * 0.10 * scale;
-      const td7bbl = mt => mt == null ? null : mt / I.flat_td7 * TD7_FACTOR * I.td7_esc * scale;
-      // current month freight leg = Balmo; earlier months are gone
-      const legMt = (r, m) => m < cur ? null : m === cur ? (frMt(r, "BALMO") ?? frMt(r, m)) : frMt(r, m);
-      const td25Weighted = (M, sm) => {
-        const legs = sm ? [[addM(M, -1), I.sm_m0, false], [M, I.sm_m1, true]] : [[M, I.xm_m1, true], [addM(M, 1), I.xm_m2, false]];
-        let w = 0, s = 0;
-        for (const [m, wt, isM] of legs) {
-          if (!(wt > 0)) continue;
-          const v = legMt("TD25", m);
-          if (v == null) { if (isM) return null; continue; }
-          w += wt; s += wt * v;
-        }
-        return w > 0 ? s / w : null;
-      };
-      const auto = (k, m) => { const s = (K[k] || {})[m]; return s && isN(s.v) ? s.v : null; };
-      const pick = (k, m) => { const mk = mark(k + "|" + m); return mk != null ? mk : auto(k, m); };
-      const CLraw = m => auto("CL", m);
-      const CLCL = m => { const mk = mark("CLCL|" + m); if (mk != null) return mk; const a = CLraw(m), b = CLraw(addM(m, 1)); return a != null && b != null ? a - b : null; };
-      const CL = m => { const a = CLraw(m); if (a != null) return a; if (m < cur) return null; const n = CLraw(addM(m, 1)), r = mark("CLCL|" + m); return n != null && r != null ? n + r : null; };
-      const CO = m => auto("CO", m);
-      const MEH = m => {
-        const v = pick("MEH", m); if (v != null) return v;
-        const roll = mark("MEHROLL|" + m), nx = pick("MEH", addM(m, 1)), cc = CLCL(m);
-        return roll != null && nx != null && cc != null ? nx + roll - cc : null;
-      };
-      const MEHROLL = m => { const mk = mark("MEHROLL|" + m); if (mk != null) return mk; const a = MEH(m), b = MEH(addM(m, 1)), c = CLCL(m); return a != null && b != null && c != null ? a + c - b : null; };
-      const DBF = m => pick("DBF", m);
-      const PDB = m => { const cy = auto("CY", m), d = DBF(m); return cy != null && d != null ? cy + d : null; };
-      const DOCK = (n, m) => pick("DOCK" + n, m);
-      const add = (...a) => a.some(x => x == null) ? null : a.reduce((p, q) => p + q, 0);
-
-      function econ(M, sm, spot) {
-        const D = sm ? M : addM(M, 1);
-        const roll = sm ? 0 : CLCL(M);
-        const t25mt = spot ? frMt("TD25", "SPOT") : td25Weighted(M, sm);
-        const t25 = td25bbl(t25mt, I.flat_hou_rdam), t25a = td25bbl(t25mt, I.flat_hou_augs);
-        const co = CO(D), cl = CL(D), pdb = PDB(D), meh = MEH(M);
-        const arb = cl != null && co != null ? cl - co : null;
-        const t7 = td7bbl(spot ? frMt("TD7", "SPOT") : legMt("TD7", D));
-        const offer = co == null ? null : add(meh, roll, arb, t25, I.tvm, I.port_rdam);
-        const bid = co == null ? null : add(t7, I.port_rdam);
-        const be = offer != null && bid != null ? bid - offer : null;
-        const bidDtd = add(bid, co, pdb != null ? -pdb : null);
-        const dk = DOCK(sm ? 1 : 3, M);
-        const clp = cl != null && pdb != null ? cl - pdb : null;
-        const landR = add(dk, meh, roll, clp, t25, I.port_rdam);
-        const landA = add(dk, meh, roll, clp, t25a, I.port_augs);
-        return { M, D, sm, spot, offer, bid, be, landR, landA, bidDtd, hart: bidDtd != null ? bidDtd - I.hartree : null,
-                 parts: { meh, roll, arb, t25, t25a, t7, co, cl, pdb, dk, clp, t25mt } };
-      }
-      return { cur, unitFor, frNative, frSrc, td25bbl, td7bbl, CL, CO, CLCL, MEH, MEHROLL, DBF, PDB, DOCK, econ, mark, auto };
-    }
+    function model() { return nseaModel(ns.B); }
 
     function ageTxt(iso) {
       if (!iso) return "never";
@@ -11628,6 +12037,7 @@
 
     const navGroups = [
       { name: "Intelligence", items: [
+        { id: "deskterm", label: "Desk Terminal", icon: "🖥️" },
         { id: "si", label: "Superior Intelligence", icon: "🪟" },
         { id: "ea", label: "Energy Aspects", icon: "📘" },
         { id: "mktcomm", label: "Market Commentary", icon: "🧭" },
@@ -11747,6 +12157,7 @@
       if (id === "bchain" && !panes.bchain._loaded) { panes.bchain._loaded = true; renderBChain(panes.bchain); }
       if (id === "carbs" && !panes.carbs._loaded) { panes.carbs._loaded = true; renderCArbs(panes.carbs); }
       if (id === "nsea" && !panes.nsea._loaded) { panes.nsea._loaded = true; renderNSEA(panes.nsea); }
+      if (id === "deskterm" && !panes.deskterm._loaded) { panes.deskterm._loaded = true; panes.deskterm.style.maxWidth = "none"; renderDeskTerm(panes.deskterm); }
       if (id === "cotstrat" && !panes.cotstrat._loaded) { panes.cotstrat._loaded = true; renderCOTStrat(panes.cotstrat); }
       if (id === "dated" && !panes.dated._loaded) { panes.dated._loaded = true; renderDated(panes.dated); }
       if (id === "signal" && !panes.signal._loaded) { panes.signal._loaded = true; renderSignal(panes.signal); }
