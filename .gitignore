@@ -26,3 +26,6 @@ app/pricemon_live.json
 app/oivol_live.json
 app/nsea_kdrive.json
 app/nsea_marks.json
+
+# Licensed Platts data pulled by the Platts Data tab (server volume only)
+data/platts/

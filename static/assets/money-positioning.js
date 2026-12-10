@@ -5124,6 +5124,257 @@
     box.appendChild(el("iframe", { src: "/window/", allow: "clipboard-write", style: { width: "100%", height: "calc(100vh - 150px)", border: "1px solid " + C.border, borderRadius: "8px", background: "#fff" } }));
   }
 
+  // ─── PLATTS DATA TAB (grade model + World Refinery Database: /api/platts_data/*) ───
+  async function renderPlattsData(box) {
+    box.style.maxWidth = "1600px";
+    box.innerHTML = '<div style="color:#94a3b8;padding:40px;text-align:center;">Loading Platts data…</div>';
+    let P;
+    try {
+      const r = await fetch("/api/platts_data/summary");
+      if (!r.ok) throw new Error(await r.text());
+      P = await r.json();
+    } catch (e) { box.innerHTML = `<div style="color:#ef4444;padding:40px;">Failed to load Platts data: ${e.message}</div>`; return; }
+    await new Promise(res => loadPlotly(res));
+    box.innerHTML = "";
+    const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const PAL = ["#38bdf8", "#f97316", "#22c55e", "#facc15", "#c084fc", "#f472b6", "#14b8a6", "#ef4444", "#a3a35a", "#94a3b8", "#818cf8", "#fb7185"];
+    const n = (v, d) => v == null || isNaN(v) ? "—" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d == null ? 2 : d, maximumFractionDigits: d == null ? 2 : d });
+    const sg = (v, d) => v == null || isNaN(v) ? "—" : (v > 0 ? "+" : "") + n(v, d);
+    const col = v => v == null || Math.abs(v) < 1e-9 ? C.muted : v > 0 ? "#4ade80" : "#f87171";
+    const ts = s => s ? s.replace("T", " ").replace("Z", " UTC").slice(0, 20) : "—";
+    const S = P.status || {}, M = S.meta || {}, ST = S.state || {};
+    const btn = (label, on, accent) => { const b = el("button", { style: { background: accent ? "rgba(56,189,248,0.15)" : C.card, color: accent ? C.accent : C.text, border: "1px solid " + (accent ? C.accent : C.border), borderRadius: "6px", padding: "6px 11px", fontSize: "12px", cursor: "pointer", whiteSpace: "nowrap" } }, label); b.addEventListener("click", on); return b; };
+    const dl = (ds, fmt, sheet) => { window.location.href = `/api/platts_data/download?ds=${ds}&fmt=${fmt}` + (sheet ? `&sheet=${encodeURIComponent(sheet)}` : ""); };
+    const badge = (txt, ok) => el("span", { style: { fontSize: "11px", fontWeight: "700", padding: "3px 9px", borderRadius: "10px", background: ok === true ? "rgba(16,185,129,0.15)" : ok === false ? "rgba(239,68,68,0.15)" : "rgba(245,158,11,0.15)", color: ok === true ? C.green : ok === false ? C.red : "#f59e0b" } }, txt);
+    const note = t => el("div", { style: { color: C.muted, fontSize: "11px", marginTop: "6px", lineHeight: "1.5" } }, t);
+    const chartDiv = h => el("div", { style: { width: "100%", height: (h || 340) + "px" } });
+    const lay = (extra) => Object.assign({ paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: C.muted, size: 11 }, hovermode: "x unified", showlegend: true,
+      legend: { orientation: "h", y: -0.18, font: { size: 10 } }, margin: { l: 55, r: 15, t: 10, b: 50 }, xaxis: { gridcolor: "#1e293b" }, yaxis: { gridcolor: "#1e293b", zeroline: true, zerolinecolor: "#64748b" } }, extra || {});
+    const plot = (d, tr, l) => { try { Plotly.newPlot(d, tr, l, { responsive: true, displayModeBar: false }); } catch (e) { d.textContent = e.message; } };
+    const th = (h, right) => `<th style="text-align:${right ? "right" : "left"};padding:5px 7px;color:${C.muted};border-bottom:1px solid ${C.border};font-weight:600;position:sticky;top:0;background:#0b101c;cursor:pointer;white-space:nowrap">${h}</th>`;
+    const td = (v, right, color, extra) => `<td style="text-align:${right ? "right" : "left"};padding:4px 7px;color:${color || C.text};white-space:nowrap;${extra || ""}">${v}</td>`;
+    const pctBar = p => p == null ? "—" : `<span style="display:inline-block;width:46px;height:7px;background:#1e293b;border-radius:4px;vertical-align:middle;margin-right:5px"><span style="display:block;width:${p * 0.46}px;height:7px;border-radius:4px;background:${p >= 80 ? "#f97316" : p <= 20 ? "#38bdf8" : "#64748b"}"></span></span>${p}`;
+    const scroll = (h) => el("div", { style: { overflow: "auto", maxHeight: (h || 520) + "px", border: "1px solid " + C.border, borderRadius: "8px" } });
+    const section = t => box.appendChild(el("div", { style: { fontSize: "13px", fontWeight: "800", color: C.gold, margin: "20px 0 8px", textTransform: "uppercase", letterSpacing: "1px" } }, t));
+    const inp = (ph, w) => el("input", { placeholder: ph, style: { background: "#0b101c", color: C.text, border: "1px solid " + C.border, borderRadius: "6px", padding: "6px 9px", fontSize: "12px", width: (w || 200) + "px" } });
+    const sel = (opts, val) => { const s = el("select", { style: { background: "#0b101c", color: C.text, border: "1px solid " + C.border, borderRadius: "6px", padding: "5px 8px", fontSize: "12px" } }); opts.forEach(o => { const op = el("option", { value: Array.isArray(o) ? o[0] : o }, Array.isArray(o) ? o[1] : o); if ((Array.isArray(o) ? o[0] : o) === val) op.selected = true; s.appendChild(op); }); return s; };
+    function sortable(table, rows, render) {
+      table.querySelectorAll("th").forEach((h, i) => h.addEventListener("click", () => { const k = h.dataset.k; if (!k) return; const dir = h.dataset.dir === "asc" ? "desc" : "asc"; table.querySelectorAll("th").forEach(x => delete x.dataset.dir); h.dataset.dir = dir;
+        rows.sort((a, b) => { const x = a[k], y = b[k]; if (x == null) return 1; if (y == null) return -1; return (typeof x === "number" ? x - y : String(x).localeCompare(String(y))) * (dir === "asc" ? 1 : -1); }); render(); }));
+    }
+
+    // ── header ──
+    const hdr = el("div", { style: { display: "flex", alignItems: "center", gap: "10px", marginBottom: "10px", flexWrap: "wrap" } });
+    hdr.appendChild(el("div", { style: { fontSize: "20px", fontWeight: "800", color: C.amber } }, "🅿️ Platts Data"));
+    const gOk = P.grade && !(ST.grade || {}).error, wOk = P.wrd && !(ST.wrd || {}).error;
+    hdr.appendChild(badge((ST.grade || {}).running ? "⟳ grade model: " + ((ST.grade || {}).step || "refreshing") : P.grade ? `● grade model as of ${P.grade.as_of}` : "○ grade model not pulled yet", (ST.grade || {}).running ? null : gOk));
+    hdr.appendChild(badge((ST.wrd || {}).running ? "⟳ refinery DB: " + ((ST.wrd || {}).step || "refreshing") : P.wrd ? `● refinery DB ${M.wrd_asof_yq || ""}` : "○ refinery DB not pulled yet", (ST.wrd || {}).running ? null : wOk));
+    hdr.appendChild(el("span", { style: { color: C.muted, fontSize: "11px", marginLeft: "auto" } }, `Grade model: closes every ${S.schedule ? S.schedule.grade_incremental_h : 2}h, last ${ts(M.grade_inc)} · Refinery DB: margins every ${S.schedule ? S.schedule.wrd_margins_h : 6}h (last ${ts(M.wrd_margin)}), full reload weekly (last ${ts(M.wrd_full)})`));
+    box.appendChild(hdr);
+    const errs = ["grade", "wrd"].map(k => (ST[k] || {}).error ? `${k}: ${ST[k].error}` : null).filter(Boolean);
+    if (errs.length) box.appendChild(el("div", { style: { color: "#f59e0b", fontSize: "12px", marginBottom: "8px" } }, "Last refresh failed, showing the last good pull · " + errs.join(" · ")));
+
+    const bar = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", marginBottom: "12px", padding: "10px 12px", background: C.card, border: "1px solid " + C.border, borderRadius: "10px" } });
+    bar.appendChild(el("span", { style: { color: C.muted, fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "1px" } }, "Download"));
+    bar.appendChild(btn("⬇ Grade model .xlsx", () => dl("grade", "xlsx"), true));
+    bar.appendChild(btn("⬇ Grade model .csv", () => dl("grade", "csv"), true));
+    bar.appendChild(btn("⬇ Refinery database .xlsx", () => dl("wrd", "xlsx"), true));
+    const shs = sel([["grade|COVERAGE", "Grade · COVERAGE"], ["grade|QUALITY", "Grade · QUALITY"], ...["REFINERIES", "CAPACITY_BY_UNIT", "CRUDE_SLATE", "PRODUCT_YIELDS", "MARGINS", "OWNERSHIP", "CAPACITY_EVENTS", "CRUDE_QUALITY", "REF_UNITS"].map(s => ["wrd|" + s, "Refinery · " + s])], "wrd|REFINERIES");
+    bar.appendChild(shs);
+    bar.appendChild(btn("⬇ sheet .csv", () => { const [d, s] = shs.value.split("|"); dl(d, "csv", s); }, true));
+    bar.appendChild(el("span", { style: { flex: "1" } }));
+    const refresh = (ds, full) => async () => { await fetch(`/api/platts_data/refresh?ds=${ds}${full ? "&full=1" : ""}`, { method: "POST" }); renderPlattsData(box); };
+    bar.appendChild(btn("↻ Latest closes", refresh("grade", false)));
+    bar.appendChild(btn("↻ Margins", refresh("wrd", false)));
+    bar.appendChild(btn("⟲ Full reload (both)", async () => { await fetch("/api/platts_data/refresh?ds=grade&full=1", { method: "POST" }); await fetch("/api/platts_data/refresh?ds=wrd&full=1", { method: "POST" }); renderPlattsData(box); }));
+    box.appendChild(bar);
+    if ((ST.grade || {}).running || (ST.wrd || {}).running) {
+      const was = [!!(ST.grade || {}).running, !!(ST.wrd || {}).running];
+      const tmr = setInterval(async () => {
+        if (!document.body.contains(box)) return clearInterval(tmr);
+        try { const s = await (await fetch("/api/platts_data/status")).json(); if (!!s.state.grade.running !== was[0] || !!s.state.wrd.running !== was[1]) { clearInterval(tmr); renderPlattsData(box); } } catch (e) { }
+      }, 15000);
+    } else {
+      const tmr = setInterval(async () => {
+        if (!document.body.contains(box)) return clearInterval(tmr);
+        try { const s = await (await fetch("/api/platts_data/status")).json(); if (s.meta.grade_inc !== M.grade_inc || s.meta.wrd_margin !== M.wrd_margin || s.state.grade.running || s.state.wrd.running) { clearInterval(tmr); renderPlattsData(box); } } catch (e) { }
+      }, 120000);
+    }
+
+    // ── 1 · grade model ──
+    section("1 · Grade model — crude, yields & netbacks, freight, products, benchmarks");
+    if (!P.grade) box.appendChild(card("", note("Not pulled yet. The first pull (about 650 symbols, 13 months) runs automatically in the background and takes a few minutes; this page reloads when it is done.")));
+    else {
+      const G = P.grade, cov = G.coverage;
+      const blocks = [...new Set(cov.map(r => r.block))].sort();
+      box.appendChild(el("div", { style: { color: C.muted, fontSize: "12px", marginBottom: "8px" } }, `${G.with_data} of ${G.symbols} symbols with data · ${G.rows.toLocaleString()} daily closes · latest ${G.as_of}. 1y pct = where today sits in its own 12-month range (0 = low, 100 = high).`));
+
+      // yields & netbacks matrix
+      const yn = cov.filter(r => r.block.startsWith("1"));
+      if (yn.length) {
+        const kinds = [["netback margin", "Netback margin $/bbl"], ["netback", "Netback $/bbl"], ["yield (gross product worth)", "Gross product worth $/bbl"], ["freight to refinery", "Freight to refinery $/bbl"]];
+        const ks = sel(kinds, "netback margin"), wrap = el("div");
+        const c = card("Yields & netbacks matrix — grade × refining centre (latest close; hover for d/d and 1y pct)", el("div", {}, [el("div", { style: { display: "flex", gap: "8px", marginBottom: "8px" } }, [ks]), wrap]));
+        const draw = () => {
+          const rows = yn.filter(r => r.type === ks.value && r.last_value != null);
+          const cols = [...new Set(rows.map(r => (r.centre + " " + (r.process || "")).trim()))].sort();
+          const grades = [...new Set(rows.map(r => r.grade))].sort();
+          const idx = {}; rows.forEach(r => idx[r.grade + "|" + (r.centre + " " + (r.process || "")).trim()] = r);
+          const vals = rows.map(r => r.last_value), mx = Math.max(...vals.map(Math.abs), 1);
+          const isM = ks.value === "netback margin";
+          let h = `<table style="border-collapse:collapse;font-size:11.5px;width:100%"><thead><tr>${th("Grade")}${cols.map(c => th(esc(c), true)).join("")}</tr></thead><tbody>`;
+          grades.forEach(g => {
+            h += `<tr style="border-bottom:1px solid #111a2c">${td(esc(g))}` + cols.map(cn => { const r = idx[g + "|" + cn]; if (!r) return td("", true);
+              const a = isM ? Math.min(Math.abs(r.last_value) / mx, 1) * 0.55 : 0; const bg = isM ? (r.last_value >= 0 ? `rgba(34,197,94,${a})` : `rgba(239,68,68,${a})`) : "transparent";
+              return `<td title="${esc(r.symbol + " · " + r.description + " · " + r.last_date + " · d/d " + sg(r.dod) + " · 1y pct " + (r.pct_1y == null ? "—" : r.pct_1y))}" style="text-align:right;padding:4px 7px;background:${bg};color:${C.text}">${n(r.last_value)}<span style="font-size:9.5px;color:${col(r.dod)};margin-left:4px">${r.dod == null ? "" : sg(r.dod)}</span></td>`; }).join("") + "</tr>";
+          });
+          wrap.innerHTML = ""; const sc = scroll(560); sc.innerHTML = h + "</tbody></table>"; wrap.appendChild(sc);
+        };
+        ks.addEventListener("change", draw); draw();
+        c.appendChild(note("Platts 'yield' is the $/bbl gross product worth of the barrel at each refining centre (NWE = Rotterdam, Med = Augusta), not a % split. Netback = yield minus freight; netback margin = netback minus the crude price."));
+        box.appendChild(c);
+      }
+
+      // full symbol table + chart
+      const q = inp("filter: grade, symbol, route…", 240), bs = sel([["", "All blocks"], ...blocks.map(b => [b, b])], "");
+      const tw = el("div"), chart = chartDiv(330), picked = new Set();
+      const chosen = el("div", { style: { color: C.muted, fontSize: "11px", margin: "6px 0" } }, "Click rows to chart them (up to 8).");
+      const tc = card("All symbols — latest close, changes and 12-month score", el("div", {}, [el("div", { style: { display: "flex", gap: "8px", marginBottom: "8px", flexWrap: "wrap" } }, [bs, q]), tw, chosen, chart]));
+      box.appendChild(tc);
+      const K = [["block", "Block"], ["requested", "Requested"], ["type", "Type"], ["symbol", "Symbol"], ["description", "Platts description"], ["unit", "Unit"], ["last_date", "Date"], ["last_value", "Last", 1], ["dod", "d/d", 1], ["wow", "w/w", 1], ["mom", "m/m", 1], ["lo_1y", "1y low", 1], ["hi_1y", "1y high", 1], ["z_1y", "z 1y", 1], ["pct_1y", "1y pct", 1], ["status", "Status"]];
+      let rows = cov.slice();
+      const table = el("table", { style: { borderCollapse: "collapse", fontSize: "11.5px", width: "100%" } });
+      table.innerHTML = "<thead><tr>" + K.map(k => th(k[1], k[2]).replace("<th ", `<th data-k="${k[0]}" `)).join("") + "</tr></thead>";
+      const tb = el("tbody"); table.appendChild(tb); const sc = scroll(480); sc.appendChild(table); tw.appendChild(sc);
+      const render = () => {
+        const f = q.value.trim().toLowerCase(), b = bs.value;
+        const rs = rows.filter(r => (!b || r.block === b) && (!f || [r.requested, r.symbol, r.description, r.type, r.benchmark].join(" ").toLowerCase().includes(f)));
+        tb.innerHTML = rs.map(r => `<tr data-s="${esc(r.symbol)}" style="border-bottom:1px solid #111a2c;cursor:pointer;${picked.has(r.symbol) ? "background:rgba(56,189,248,0.10)" : ""}">` +
+          td(esc(r.block), 0, C.muted) + td(esc(r.requested)) + td(esc(r.type), 0, C.muted) + td(esc(r.symbol), 0, C.accent) + td(esc(r.description), 0, C.muted, "max-width:300px;overflow:hidden;text-overflow:ellipsis") + td(esc(r.unit), 0, C.muted) +
+          td(esc(r.last_date || "—"), 0, C.muted) + td(n(r.last_value), 1) + td(sg(r.dod), 1, col(r.dod)) + td(sg(r.wow), 1, col(r.wow)) + td(sg(r.mom), 1, col(r.mom)) + td(n(r.lo_1y), 1, C.muted) + td(n(r.hi_1y), 1, C.muted) +
+          td(r.z_1y == null ? "—" : sg(r.z_1y, 1), 1, Math.abs(r.z_1y || 0) >= 2 ? "#f97316" : C.text) + td(pctBar(r.pct_1y), 1) + td(esc(r.status), 0, r.status === "ok" ? C.green : "#f59e0b") + "</tr>").join("");
+        tb.querySelectorAll("tr").forEach(tr => tr.addEventListener("click", () => { const s = tr.dataset.s; if (picked.has(s)) picked.delete(s); else if (picked.size < 8) picked.add(s); render(); drawChart(); }));
+      };
+      sortable(table, rows, render);
+      q.addEventListener("input", render); bs.addEventListener("change", render);
+      async function drawChart() {
+        if (!picked.size) { chart.innerHTML = ""; chosen.textContent = "Click rows to chart them (up to 8)."; return; }
+        const d = await (await fetch("/api/platts_data/series?symbols=" + [...picked].join(","))).json();
+        const units = [...new Set(Object.values(d).map(x => x.unit))];
+        chosen.textContent = `Charting ${picked.size}: ` + [...picked].join(", ") + (units.length > 1 ? ` · mixed units (${units.join(", ")}): second unit on the right axis` : "");
+        plot(chart, Object.entries(d).map(([s, x], i) => ({ x: x.dates, y: x.values, name: `${s} ${x.description}`.slice(0, 60), type: "scatter", mode: "lines", line: { color: PAL[i % PAL.length], width: 1.8 }, yaxis: units.length > 1 && x.unit === units[1] ? "y2" : "y" })),
+          lay({ yaxis: { title: { text: units[0] || "" }, gridcolor: "#1e293b" }, yaxis2: units.length > 1 ? { title: { text: units[1] }, overlaying: "y", side: "right", showgrid: false } : undefined }));
+      }
+      const first = cov.find(r => r.symbol === "PCAAS00"); if (first) picked.add("PCAAS00");
+      render(); drawChart();
+      tc.appendChild(note((G.notes || []).map(x => x[0] + ": " + x[1]).join(" · ")));
+    }
+
+    // ── 2 · World Refinery Database ──
+    section("2 · Refinery configurations — Platts World Refinery Database");
+    if (!P.wrd) { box.appendChild(card("", note("Not pulled yet. The first pull (2,000+ refineries, unit capacity, crude slate, yields, margins) runs automatically in the background and takes about 5–10 minutes."))); return; }
+    const W = P.wrd;
+    box.appendChild(el("div", { style: { color: C.muted, fontSize: "12px", marginBottom: "8px" } }, `${W.refineries.toLocaleString()} refineries · operating crude distillation ${n(W.world_cdu / 1000, 1)} mb/d as of ${M.wrd_asof_yq || "—"} · crude slate and yields to ${M.wrd_last_year || "—"}`));
+    {
+      const g = el("div", { style: { display: "grid", gridTemplateColumns: "minmax(520px,1.1fr) minmax(480px,1fr)", gap: "14px" } });
+      const ml = W.margins_latest.slice().sort((a, b) => b.value - a.value);
+      const t = el("table", { style: { borderCollapse: "collapse", fontSize: "11.5px", width: "100%" } });
+      t.innerHTML = "<thead><tr>" + ["Margin", "Date", "$/bbl", "d/d", "1y avg", "1y low", "1y high", "1y pct"].map((h, i) => th(h, i > 1)).join("") + "</tr></thead><tbody>" +
+        ml.map(r => `<tr style="border-bottom:1px solid #111a2c">${td(esc(r.margin))}${td(r.date, 0, C.muted)}${td(n(r.value), 1, col(r.value), "font-weight:700")}${td(sg(r.dod), 1, col(r.dod))}${td(n(r.avg_1y), 1, C.muted)}${td(n(r.lo_1y), 1, C.muted)}${td(n(r.hi_1y), 1, C.muted)}${td(pctBar(r.pct_1y), 1)}</tr>`).join("") + "</tbody>";
+      const mc = card("Platts refining margins — latest", t); g.appendChild(mc);
+      const opts = Object.keys(W.margins_hist.series);
+      const pick = new Set(["Dated Brent NWE Cracking", "Urals CIF Med Cracking", "Dubai Singapore Cracking", "LLS USGC Cracking", "Maya USGC Coking"].filter(x => opts.includes(x)));
+      const chips = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "4px", marginBottom: "6px" } }), d = chartDiv(330);
+      const drawM = () => { chips.innerHTML = ""; opts.forEach((o, i) => { const on = pick.has(o); const b = el("button", { style: { fontSize: "10.5px", padding: "2px 7px", borderRadius: "10px", cursor: "pointer", border: "1px solid " + (on ? PAL[i % PAL.length] : C.border), background: on ? "rgba(56,189,248,0.08)" : "transparent", color: on ? C.text : C.muted } }, o); b.addEventListener("click", () => { on ? pick.delete(o) : pick.add(o); drawM(); }); chips.appendChild(b); });
+        plot(d, opts.map((o, i) => pick.has(o) ? { x: W.margins_hist.dates, y: W.margins_hist.series[o], name: o, type: "scatter", mode: "lines", connectgaps: true, line: { color: PAL[i % PAL.length], width: 1.6 } } : null).filter(Boolean), lay({ yaxis: { title: { text: "$/bbl" }, gridcolor: "#1e293b", zeroline: true, zerolinecolor: "#64748b" } })); };
+      g.appendChild(card("Refining margins — last 3 years, $/bbl", el("div", {}, [chips, d]))); setTimeout(drawM, 0);
+      box.appendChild(g);
+    }
+    {
+      const g = el("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" } });
+      const kb = v => n(v, 0);
+      const rt = el("table", { style: { borderCollapse: "collapse", fontSize: "11.5px", width: "100%" } });
+      rt.innerHTML = "<thead><tr>" + ["Region", "Refineries", "CDU kb/cd", "FCC", "Hydrocracking", "Coking", "Reforming"].map((h, i) => th(h, i > 0)).join("") + "</tr></thead><tbody>" +
+        W.regions.map(r => `<tr style="border-bottom:1px solid #111a2c">${td(esc(r.region))}${td(kb(r.refineries), 1, C.muted)}${td(kb(r.CDU), 1, C.text, "font-weight:700")}${td(kb(r.FCC), 1)}${td(kb(r.Hydrocracking), 1)}${td(kb(r.Coking), 1)}${td(kb(r.Reforming), 1)}</tr>`).join("") + "</tbody>";
+      g.appendChild(card("Operating capacity by region (kb/cd)", rt));
+      const ct = el("table", { style: { borderCollapse: "collapse", fontSize: "11.5px", width: "100%" } });
+      ct.innerHTML = "<thead><tr>" + ["Platts configuration", "Refineries with CDU", "CDU kb/cd", "Share"].map((h, i) => th(h, i > 0)).join("") + "</tr></thead><tbody>" +
+        W.configs.map(r => `<tr style="border-bottom:1px solid #111a2c">${td(esc(r.configuration))}${td(kb(r.refineries), 1, C.muted)}${td(kb(r.CDU), 1, C.text, "font-weight:700")}${td(n(100 * r.CDU / W.world_cdu, 1) + "%", 1, C.muted)}</tr>`).join("") + "</tbody>";
+      g.appendChild(card("Capacity by refinery configuration", ct));
+      box.appendChild(g);
+    }
+    // refinery table + detail
+    const RC = card("Refineries — configuration, unit capacity, crude slate and yields", el("div", { style: { color: C.muted, fontSize: "12px" } }, "Loading refineries…"));
+    box.appendChild(RC);
+    const QC = card("Crude quality — API gravity, sulphur and density per grade (Platts reference data)", el("div", { style: { color: C.muted, fontSize: "12px" } }, "Loading…"));
+    box.appendChild(QC);
+    let R;
+    try { R = await (await fetch("/api/platts_data/refineries")).json(); } catch (e) { RC.lastChild.textContent = "Failed: " + e.message; return; }
+    {
+      const refs = R.refineries;
+      const regions = [...new Set(refs.map(r => r.region).filter(Boolean))].sort(), cfgs = [...new Set(refs.map(r => r.configuration).filter(Boolean))].sort();
+      const q = inp("filter: refinery, country, operator…", 240), rs = sel([["", "All regions"], ...regions.map(x => [x, x])], ""), cs = sel([["", "All configurations"], ...cfgs.map(x => [x, x])], ""), op = sel([["1", "Operating (CDU > 0)"], ["0", "All incl. closed / projects"]], "1");
+      const ly = M.wrd_last_year;
+      const K = [["refinery", "Refinery"], ["country", "Country"], ["region", "Region"], ["configuration", "Config"], ["CDU", "CDU", 1], ["VDU", "VDU", 1], ["FCC", "FCC", 1], ["Hydrocracking", "HCK", 1], ["Coking", "Coker", 1], ["Visbreaking/Thermal", "Visb.", 1], ["Reforming", "Reformer", 1], ["Alkylation", "Alky", 1], ["Resid desulph", "RDS", 1],
+        ["Coker/CDU %", "Coker/CDU%", 1], ["FCC/CDU %", "FCC/CDU%", 1], [`crude run ${ly} kb/d`, `Run ${ly}`, 1], ["slate Light Sweet %", "LSw%", 1], ["slate Medium Sour %", "MSo%", 1], ["slate Heavy Sour %", "HSo%", 1], ["yield Gasoline %", "Gaso%", 1], ["yield Gasoil/Diesel %", "Diesel%", 1], ["yield Heavy Fuel Oil %", "HFO%", 1]];
+      const table = el("table", { style: { borderCollapse: "collapse", fontSize: "11px", width: "100%" } });
+      table.innerHTML = "<thead><tr>" + K.map(k => th(k[1], k[2]).replace("<th ", `<th data-k="${k[0]}" `)).join("") + "</tr></thead>";
+      const tb = el("tbody"); table.appendChild(tb); const sc = scroll(520); sc.appendChild(table);
+      const cnt = el("div", { style: { color: C.muted, fontSize: "11px", margin: "6px 0" } });
+      const detail = el("div");
+      const rows = refs.slice().sort((a, b) => (b.CDU || 0) - (a.CDU || 0));
+      const render = () => {
+        const f = q.value.trim().toLowerCase();
+        const xs = rows.filter(r => (!rs.value || r.region === rs.value) && (!cs.value || r.configuration === cs.value) && (op.value === "0" || (r.CDU || 0) > 0) && (!f || [r.refinery, r.country, r.operator, r.city].join(" ").toLowerCase().includes(f)));
+        const cdu = xs.reduce((a, r) => a + Math.max(r.CDU || 0, 0), 0);
+        cnt.textContent = `${xs.length} refineries · CDU ${n(cdu, 0)} kb/cd${xs.length > 400 ? " · showing first 400, filter to narrow" : ""} · click a refinery for its units, slate and yields history`;
+        tb.innerHTML = xs.slice(0, 400).map(r => `<tr data-id="${r.RefineryId}" style="border-bottom:1px solid #111a2c;cursor:pointer">` + K.map((k, i) => i < 4 ? td(esc(i === 0 ? String(r[k[0]] || "").split(" | ").slice(1).join(" | ") || r[k[0]] : r[k[0]] || "—"), 0, i ? C.muted : C.text, i === 0 ? "max-width:280px;overflow:hidden;text-overflow:ellipsis" : "") : td(r[k[0]] == null ? "" : n(r[k[0]], k[0].includes("%") ? 0 : 0), 1, k[0] === "CDU" ? C.text : C.muted, k[0] === "CDU" ? "font-weight:700" : "")).join("") + "</tr>").join("");
+        tb.querySelectorAll("tr").forEach(tr => tr.addEventListener("click", () => showRef(+tr.dataset.id)));
+      };
+      sortable(table, rows, render);
+      [q].forEach(x => x.addEventListener("input", render)); [rs, cs, op].forEach(x => x.addEventListener("change", render));
+      async function showRef(id) {
+        const r = refs.find(x => x.RefineryId === id); detail.innerHTML = `<div style="color:${C.muted};padding:10px">Loading ${esc(r.refinery)}…</div>`;
+        const D = await (await fetch("/api/platts_data/refinery/" + id)).json();
+        detail.innerHTML = "";
+        const head = el("div", { style: { margin: "14px 0 8px", color: C.text, fontSize: "14px", fontWeight: "700" } }, `${r.refinery}`);
+        detail.appendChild(head);
+        detail.appendChild(note(`${r.configuration || "—"} · ${r.city || ""} ${r.state && r.state !== "Not applicable" ? r.state : ""} ${r.country} · operator ${r.operator || "—"} · owners: ${(D.owners || []).map(o => `${o.owner} ${n(o.PercentShare, 0)}%`).join(", ") || "—"}`));
+        const g = el("div", { style: { display: "grid", gridTemplateColumns: "minmax(420px,1fr) minmax(420px,1fr)", gap: "14px", marginTop: "8px" } });
+        const fk = Object.keys((D.units[0] || {})).find(k => k.startsWith("firm_changes")) || "firm";
+        const ut = el("table", { style: { borderCollapse: "collapse", fontSize: "11.5px", width: "100%" } });
+        ut.innerHTML = "<thead><tr>" + ["Process unit", "Operating kb/cd", "Firm changes to come", "Probable / less likely"].map((h, i) => th(h, i > 0)).join("") + "</tr></thead><tbody>" +
+          D.units.sort((a, b) => b.operating_kbcd - a.operating_kbcd).map(u => `<tr style="border-bottom:1px solid #111a2c">${td(esc(u.unit))}${td(n(u.operating_kbcd, 1), 1, C.text, "font-weight:700")}${td(u[fk] ? sg(u[fk], 1) : "", 1, col(u[fk]))}${td(u.probable_or_less_likely_kbcd ? sg(u.probable_or_less_likely_kbcd, 1) : "", 1, C.muted)}</tr>`).join("") + "</tbody>";
+        const us = scroll(380); us.appendChild(ut); g.appendChild(us);
+        const d1 = chartDiv(185), d2 = chartDiv(185); g.appendChild(el("div", {}, [el("div", { style: { color: C.muted, fontSize: "11px" } }, "Crude slate, kb/d"), d1, el("div", { style: { color: C.muted, fontSize: "11px" } }, "Product output, kb/d"), d2]));
+        detail.appendChild(g);
+        const stack = (div, rows, keys) => plot(div, keys.map((k, i) => ({ x: rows.map(x => x.Year), y: rows.map(x => x[k]), name: k, type: "bar", marker: { color: PAL[i % PAL.length] } })), lay({ barmode: "stack", hovermode: "x unified", margin: { l: 45, r: 10, t: 5, b: 25 }, legend: { orientation: "v", x: 1.02, font: { size: 9 } } }));
+        setTimeout(() => { stack(d1, D.slate, ["Light Sweet", "Light Sour", "Medium Sweet", "Medium Sour", "Heavy Sweet", "Heavy Sour"]); stack(d2, D.yields, ["LPG", "Naphtha", "Gasoline", "Kero/Jet", "Gasoil/Diesel", "Heavy Fuel Oil"]); }, 0);
+        detail.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      RC.removeChild(RC.lastChild);
+      RC.appendChild(el("div", { style: { display: "flex", gap: "8px", marginBottom: "6px", flexWrap: "wrap" } }, [q, rs, cs, op]));
+      RC.appendChild(sc); RC.appendChild(cnt); RC.appendChild(detail);
+      RC.appendChild(note(`Capacity in kb/cd, owner shares summed. Operating = initial capacity + firm expansions + announced closures dated up to ${M.wrd_asof_yq || "now"}. Slate % = share of ${ly} crude runs by Platts quality bucket (light/medium/heavy × sweet/sour); yields % = share of ${ly} total product output.`));
+      render();
+    }
+    {
+      const cq = R.crude_quality || [];
+      const q = inp("filter grade / region…", 220);
+      const t = el("table", { style: { borderCollapse: "collapse", fontSize: "11.5px", width: "100%" } });
+      const K = [["grade", "Grade"], ["api_gravity", "API°", 1], ["sulfur_pct", "Sulphur %", 1], ["density", "Density kg/m³", 1], ["regions", "Assessed in"], ["n_symbols", "Symbols", 1], ["example_symbol", "Example"]];
+      t.innerHTML = "<thead><tr>" + K.map(k => th(k[1], k[2]).replace("<th ", `<th data-k="${k[0]}" `)).join("") + "</tr></thead>";
+      const tb = el("tbody"); t.appendChild(tb); const sc = scroll(420); sc.appendChild(t);
+      const rows = cq.slice();
+      const render = () => { const f = q.value.trim().toLowerCase(); tb.innerHTML = rows.filter(r => !f || (r.grade + " " + r.regions).toLowerCase().includes(f)).map(r => `<tr style="border-bottom:1px solid #111a2c">${td(esc(r.grade))}${td(n(r.api_gravity, 1), 1)}${td(n(r.sulfur_pct, 2), 1, (r.sulfur_pct || 0) > 1 ? "#f97316" : C.text)}${td(n(r.density, 1), 1, C.muted)}${td(esc(r.regions), 0, C.muted, "max-width:340px;overflow:hidden;text-overflow:ellipsis")}${td(r.n_symbols, 1, C.muted)}${td(esc(r.example_symbol), 0, C.accent)}</tr>`).join(""); };
+      sortable(t, rows, render); q.addEventListener("input", render);
+      QC.removeChild(QC.lastChild);
+      QC.appendChild(el("div", { style: { marginBottom: "6px" } }, [q])); QC.appendChild(sc);
+      QC.appendChild(note(`${cq.length} grades. Full crude assays (distillation cuts, TAN, metals) are not available through our Platts API; this is the quality metadata Platts attaches to its crude assessments.`));
+      render();
+    }
+  }
+
   async function renderEA(box, refresh) {
     box.innerHTML = '<div style="color:#94a3b8;padding:40px;text-align:center;">Loading Energy Aspects data…</div>';
     let P;
@@ -12080,6 +12331,7 @@ ${P("diff", "Crude diffs vs Dated · 52w range", 4)}${P("hz", "Hormuz exits · 7
       { name: "Platts / SPGCI", items: [
         { id: "platts", label: "Platts", icon: "🅿️" },
         { id: "pbfoe", label: "Platts Assessment", icon: "⚖️" },
+        { id: "pdata", label: "Platts Data", icon: "🗂️" },
       ]},
       { name: "Flows & Data", items: [
         { id: "cdr", label: "Crude Daily Report", icon: "🛢️" },
@@ -12146,6 +12398,7 @@ ${P("diff", "Crude diffs vs Dated · 52w range", 4)}${P("hz", "Hormuz exits · 7
       if (id === "voloi" && !panes.voloi._loaded) { panes.voloi._loaded = true; renderVOLOI(panes.voloi); }
       if (id === "platts" && !panes.platts._loaded) { panes.platts._loaded = true; renderPlatts(panes.platts); }
       if (id === "pbfoe" && !panes.pbfoe._loaded) { panes.pbfoe._loaded = true; renderPlattsBFOE(panes.pbfoe); }
+      if (id === "pdata" && !panes.pdata._loaded) { panes.pdata._loaded = true; renderPlattsData(panes.pdata); }
       if (id === "ktf" && !panes.ktf._loaded) { panes.ktf._loaded = true; renderKTF(panes.ktf); }
       if (id === "kinv" && !panes.kinv._loaded) { panes.kinv._loaded = true; renderKINV(panes.kinv); }
       if (id === "ksql" && !panes.ksql._loaded) { panes.ksql._loaded = true; renderKSQL(panes.ksql); }

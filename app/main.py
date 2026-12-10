@@ -52,6 +52,7 @@ from app import cross_moves_live as _xm_live
 from app import ea_live as _ea_live
 from app import nsea as _nsea
 from app import cot_strategy as _cotstrat
+from app import platts_data as _pdata
 import warnings
 warnings.filterwarnings("ignore")
 
@@ -14554,6 +14555,56 @@ async def get_crude_diffs(refresh: bool = Query(False)):
         if cached is not None:
             return {**cached, "error": f"Platts refresh failed, showing last pull: {e}"}
         raise HTTPException(status_code=502, detail=f"Platts unavailable: {e}")
+
+
+@app.get("/api/platts_data/summary")
+async def platts_data_summary():
+    """Platts Data tab: grade-model coverage/stats and World Refinery Database summary, from the stored pulls."""
+    return await asyncio.to_thread(_pdata.summary)
+
+
+@app.get("/api/platts_data/status")
+async def platts_data_status():
+    return _pdata.status()
+
+
+@app.post("/api/platts_data/refresh")
+async def platts_data_refresh(ds: str = Query(..., pattern="^(grade|wrd)$"), full: bool = Query(False)):
+    """Start a background refresh of one dataset (grade model or refinery database)."""
+    started = _pdata.trigger(ds, _spgci_get, full)
+    return {"started": started, "status": _pdata.status()}
+
+
+@app.get("/api/platts_data/series")
+async def platts_data_series(symbols: str = Query(..., max_length=2000)):
+    syms = [s.strip() for s in symbols.split(",") if s.strip()][:40]
+    return await asyncio.to_thread(_pdata.series, syms)
+
+
+@app.get("/api/platts_data/refineries")
+async def platts_data_refineries():
+    return await asyncio.to_thread(_pdata.refineries)
+
+
+@app.get("/api/platts_data/refinery/{rid}")
+async def platts_data_refinery(rid: int):
+    return await asyncio.to_thread(_pdata.refinery, rid)
+
+
+@app.get("/api/platts_data/download")
+async def platts_data_download(ds: str = Query(..., pattern="^(grade|wrd)$"), fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"), sheet: Optional[str] = Query(None, max_length=40)):
+    """Download the stored Platts pulls as Excel (all sheets) or one sheet as CSV."""
+    path, name = await asyncio.to_thread(_pdata.download_path, ds, fmt, sheet)
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Not pulled yet - the first refresh is still running")
+    media = "text/csv" if fmt == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return FileResponse(path, media_type=media, filename=name)
+
+
+@app.on_event("startup")
+async def _platts_data_start():
+    if os.environ.get("SPGCI_USERNAME") and os.environ.get("SPGCI_PASSWORD"):
+        _pdata.start_scheduler(_spgci_get)
 
 
 @app.get("/api/crude_daily")
