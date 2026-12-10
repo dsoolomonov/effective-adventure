@@ -5133,7 +5133,11 @@
       const r = await fetch("/api/platts_data/summary");
       if (!r.ok) throw new Error(await r.text());
       P = await r.json();
-    } catch (e) { box.innerHTML = `<div style="color:#ef4444;padding:40px;">Failed to load Platts data: ${e.message}</div>`; return; }
+    } catch (e) {
+      box.innerHTML = `<div style="color:#ef4444;padding:40px;">Failed to load Platts data: ${String(e.message).replace(/[&<>"]/g, "")} — retrying in 30s</div>`;
+      setTimeout(() => { if (document.body.contains(box)) renderPlattsData(box); }, 30000);
+      return;
+    }
     await new Promise(res => loadPlotly(res));
     box.innerHTML = "";
     const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

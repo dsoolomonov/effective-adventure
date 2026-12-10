@@ -709,9 +709,8 @@ def summary():
         data, cov, q = t
         out["grade"] = {"coverage": _rec(cov.drop(columns=["in_reference"])), "as_of": data.date.max(), "rows": len(data), "symbols": int(cov.symbol.nunique()),
                         "with_data": int(cov.last_date.notna().sum()), "notes": GRADE_NOTES}
-    ref = load("wrd_out_REFINERIES")
-    if ref is not None:
-        mw = load("wrd_out_MARGINS")
+    ref, mw = load("wrd_out_REFINERIES"), load("wrd_out_MARGINS")
+    if ref is not None and mw is not None:
         cut = (date.today() - timedelta(days=3 * 366)).isoformat()
         mh = mw[mw.date >= cut]
         ml = []
