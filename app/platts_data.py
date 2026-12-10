@@ -284,11 +284,9 @@ def grade_incremental(get):
     cut = (date.today() - timedelta(days=HIST_DAYS)).isoformat()
     allv = pd.concat([old, new]).drop_duplicates(["symbol", "date"], keep="last")
     allv = allv[allv.date >= cut].sort_values(["symbol", "date"]).reset_index(drop=True)
-    changed = len(allv) != len(old) or not allv.tail(2000).equals(old.tail(2000))
     _put("grade_values", allv)
     _save_meta(grade_inc=_now(), grade_inc_ts=time.time())
-    if changed or not os.path.exists(_p("platts_grade_model.xlsx")):
-        grade_export()
+    grade_export()
 
 
 GRADE_NOTES = [
