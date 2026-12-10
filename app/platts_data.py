@@ -43,12 +43,15 @@ def _meta():
 
 
 def _save_meta(**kw):
-    m = _meta()
-    m.update(kw)
-    tmp = _p("meta.json.tmp")
-    with open(tmp, "w") as f:
-        json.dump(m, f)
-    os.replace(tmp, _p("meta.json"))
+    import fcntl
+    with open(_p("meta.lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        m = _meta()
+        m.update(kw)
+        tmp = _p(f"meta.json.{os.getpid()}.tmp")
+        with open(tmp, "w") as f:
+            json.dump(m, f)
+        os.replace(tmp, _p("meta.json"))
 
 
 def _now():
